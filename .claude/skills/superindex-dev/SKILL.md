@@ -1,0 +1,135 @@
+---
+name: superindex-dev
+description: How to work on SuperIndex, the Supernote Manta plugin in this repo (Mistral transcripts of .note files, Voxtral audio, search, SD card and kDrive backups). Load before changing, building, testing or deploying it, or before reading its log on the tablet.
+---
+
+# SuperIndex — taking over the work
+
+SuperIndex is a React Native plugin (sn-plugin-lib) for the Supernote Manta,
+written by and for one user (AgP42). It replaced the older SuperExport plugin.
+Read `README.md` for what it does and `spec/SPEC-1.4.md` for the current
+decisions. The older specs (`spec/SPEC-1.x.md`, `spec/superexport/`) explain
+how it got there. The specs are written in French and the code in English.
+
+## Talking with the user
+
+- They write in French, informally; answer in French, short, outcome first.
+- They test every build on their own tablet and send back what they saw.
+  Often they just say "lis le journal": read the plugin's log over MTP (see below).
+- They are not a developer at heart: avoid jargon, explain what changes for them.
+
+## Rules that must not be broken
+
+Each comes from a past incident.
+
+1. **Keys and personal data.** The Mistral keys and the kDrive app password
+   live only in the plugin's private dir. Never write them to the export,
+   a backup, the log or the repo. No personal note names, device serials or
+   card IDs in the repo.
+2. **Excluded notes are totally excluded**: never read, never sent to
+   Mistral, never written to the export. Only their names stay in Search.
+3. **Never pay Mistral twice for the same page.** A page key is
+   `PAGEID@rev`, where `rev` is the page's address in the append-only .note.
+   The tablet's own save moves the open page to a new address with the same
+   ink. 1.4.1 handles this (`previousImage` in `src/core/export/pngPlan.ts`
+   plus the native `sameFiles`): the cache entry is re-keyed, not re-sent.
+   Never delete the old cache entry. After a Stop, that would cause a paid re-send.
+4. **Long operations.** A *Check* never copies anything. Every long operation
+   has a Stop. A missing backup folder is refused, never silently recreated
+   (it would trigger a full re-copy).
+5. **Backups never delete.** What the tablet no longer has goes to a dated
+   `_Deleted/` bin inside the backup (`src/core/export/cleanPlan.ts`). The
+   plugin only moves files it copied itself (its memory: `sdcopy.json`,
+   `kdrive-copy.json`). A clean-up of more than 20 % of the backup is refused.
+6. **Files the user edits on the device** (`prompt.md`, `glossary.txt`…):
+   re-read and merge before overwriting.
+7. **Ask before deleting any user file**, on the PC or the tablet. Never
+   `rm -rf *` after a `cd`.
+8. **Git: commit or push only when the user asks.**
+
+## Method (since the 1.3.x regressions)
+
+- One version = one build. Before building, have an **independent review**
+  of the diff (a subagent with fresh context), fix what it finds, re-review
+  if the fix is not trivial.
+- Tests go in the existing jest setup, few and targeted. Do not add a new
+  test framework or environment.
+- Every change gets a short section in `spec/SPEC-1.4.md` (or a new
+  `SPEC-1.5.md`), in French, saying what changed and why.
+- Planned refactors, **each only with the user's go**: one module for
+  the state files; one backup engine for the SD card and kDrive; split
+  `src/native/exportJob.ts` and `App.tsx`.
+
+## Layout
+
+- `App.tsx`: the main screen, with its Settings and Backups tabs. `Panel.tsx`: the side panel.
+- `src/core/`: pure logic, unit tested next to each file (`*.test.ts`).
+  - `export/`: what to redo (`changes`, `pngPlan`), naming, the index for Copilot, the SD and clean-up plans;
+  - `mistral/`: the HTTP client, the key ring, the rate governor and the transcription;
+  - `audio/`: Voxtral, WAV;
+  - `notefile/`: reading the .note footer and the tablet's own recognition;
+  - `search/`, `kdrive/` (WebDAV).
+- `src/native/`: everything that touches the device.
+  - `exportJob.ts`: the "Do all" pipeline;
+  - `afterExport.ts`: the cache backup, then the SD copy, then the kDrive upload;
+  - `sdCopy.ts`, `kdriveCopy.ts`, `settings.ts`, `fs.ts`, `journal.ts`/`exportLog.ts` (the log).
+- `src/native/testing/fakeDevice.ts` is an in-memory fake of the native module and the plugin dir.
+  The tests in `src/native/__tests__/` run the real file code on it. When you add a native method, add it to the fake too.
+- `src/native/overlayModule.ts` types the Kotlin module
+  `android/app/src/main/java/com/superindex/SuperIndexOverlayModule.kt`.
+  It handles file I/O, tree walks, file comparison and storage volumes, on a background `ioPool`.
+- `src/ui/`: the search view, the Markdown reader, the export hub, the audio tab.
+
+## Checks (all must pass before a build)
+
+```bash
+npx tsc --noEmit -p .
+npx eslint src App.tsx Panel.tsx index.js
+npx jest
+npx prettier --write <changed files>
+```
+
+## Version bump (three places, all together)
+
+- `package.json`: `version`.
+- `PluginConfig.json`: `versionName`, and `versionCode` + 1.
+- `android/app/build.gradle`: `versionName`, and `versionCode` + 1.
+  This code is not the same number as the one in PluginConfig.
+
+## Build and deploy
+
+```bash
+JAVA_HOME=<JDK 21> ANDROID_HOME=~/Android/Sdk bash buildPlugin.sh
+cp build/outputs/SuperIndex.snplg SuperIndex-x.y.z.snplg
+```
+
+The tablet is reached over MTP via gvfs (no adb available):
+
+```bash
+MTP=$(ls -d /run/user/$(id -u)/gvfs/mtp:host=Supernote_* | head -1)
+# internal: "$MTP/Internal shared storage/"   SD card: "$MTP/SD_Card/"
+gio remove "$MTP/Internal shared storage/MyStyle/SuperIndex-x.y.z.snplg" 2>/dev/null
+gio copy SuperIndex-x.y.z.snplg "$MTP/Internal shared storage/MyStyle/"
+```
+
+- `gio copy` has no overwrite flag, so remove the target first.
+- To rename on the device, use `gio rename`: it is instant, unlike a copy.
+- After each build, delete the older `SuperIndex-*.snplg` files in the repo root and in `MyStyle/`.
+  Never touch other plugins' packages there.
+- The user installs the new package from the tablet. Right after an upgrade, "not compatible" can show up: wait, then reopen the plugin.
+
+## Reading the tablet's state
+
+- **Plugin log:** `Internal shared storage/MyStyle/Plugins/SuperIndex/SuperIndex-log.txt`.
+  One block per run. Check the PNG line ("N unchanged, N renamed, N rendered"),
+  the Mistral line ("N pages sent, N unchanged (N only saved again by the tablet)")
+  and the backup lines (SD copy, kDrive, clean-up to the bin).
+- **SD copy memory:** `MyStyle/Plugins/SuperIndex/backup/copies/sdcopy.json`.
+- **SD backup:** in a folder set in Settings. A leading dot (e.g. `.Supernote-Backup`) hides it from the tablet's file manager (allowed since 1.4.2).
+- **Export:** `EXPORT/EXPORT_FULL/` holds the current transcripts and pages, with
+  `EXPORT_INDEX.md` for Copilot. `EXPORT/EXPORT_CHANGES/` is a transit folder and is excluded from the backups by design.
+
+## Open questions with the user
+
+- Should excluded notes also be left out of the SD and kDrive backups? Today they are copied.
+- Should the kDrive backup folder get a dot name too? It does not need one.
