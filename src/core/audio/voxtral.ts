@@ -223,8 +223,12 @@ export const stitchParts = (
   };
 };
 
-const speakerName = (id: string): string =>
-  id.replace(/^speaker_(\d+)$/, 'Speaker $1');
+// 1.5: the real names, when the linked note named the speakers (map key:
+// the internal id "speaker_1").
+export const speakerName = (
+  id: string,
+  speakers?: Record<string, string>,
+): string => speakers?.[id] ?? id.replace(/^speaker_(\d+)$/, 'Speaker $1');
 
 // The transcript file: front matter, then a "## mm:ss" heading every
 // `sectionS` seconds (0: none); in each, one paragraph per speaker turn (or
@@ -247,6 +251,7 @@ export const transcriptMd = (o: {
   headings?: AudioHeadings;
   topics?: readonly Topic[]; // Mistral's topics (headings = 'topics')
   overview?: string; // what the user's prompt asked Mistral for, under the title
+  speakers?: Record<string, string>; // 1.5: real names from the linked note
 }): string => {
   const {tr} = o;
   const topics = [...(o.topics ?? [])].sort((a, b) => a.at - b.at);
@@ -363,7 +368,7 @@ export const transcriptMd = (o: {
     } else if (mode === 'speaker' && t.parts.length > 0) {
       body.push(
         `## ${clock(t.at)} · ${
-          t.speaker ? speakerName(t.speaker) : 'Speaker ?'
+          t.speaker ? speakerName(t.speaker, o.speakers) : 'Speaker ?'
         }`,
         '',
       );
@@ -382,7 +387,9 @@ export const transcriptMd = (o: {
       if (mode === 'speaker') {
         body.push(t.parts.join('\n'), '');
       } else {
-        const who = t.speaker ? `**${speakerName(t.speaker)}** ` : '';
+        const who = t.speaker
+          ? `**${speakerName(t.speaker, o.speakers)}** `
+          : '';
         body.push(`${who}(${clock(t.at)}): ${t.parts.join('\n')}`, '');
       }
     }
@@ -400,7 +407,10 @@ export const DEFAULT_TOPICS_PROMPT =
   'Find the topics of this recording, in order: a short title (at most 6 words, in the language spoken) and the time it starts.';
 
 // The transcript as the model reads it: one line per speaker turn.
-export const transcriptLines = (tr: Transcription): string => {
+export const transcriptLines = (
+  tr: Transcription,
+  speakers?: Record<string, string>,
+): string => {
   const out: string[] = [];
   let cur: {at: number; who: string; part: number; text: string[]} | null =
     null;
@@ -414,7 +424,7 @@ export const transcriptLines = (tr: Transcription): string => {
     }
   };
   for (const sg of tr.segments) {
-    const who = sg.speaker ? speakerName(sg.speaker) : '';
+    const who = sg.speaker ? speakerName(sg.speaker, speakers) : '';
     const part = sg.part ?? 1;
     // a new line at each speaker or part, and at least every 30 s, so that
     // Mistral can time a topic even when one person speaks
@@ -435,22 +445,37 @@ export const transcriptLines = (tr: Transcription): string => {
 
 // The request: the plugin's rules, then the user's own prompt (it may ask
 // for an overview, decisions, action items…), which goes into "overview".
+// 1.5: noteCtx is the stamped page of the linked handwritten note (title,
+// participants, agenda) — its real names go into "speakers".
 export const topicsRequest = (
   tr: Transcription,
   userPrompt: string,
+  noteCtx?: string,
+  speakers?: Record<string, string>,
 ): {system: string; text: string} => ({
   system: [
     'You structure the transcript of a recording (a meeting, a talk, a course).',
     'Each line starts with its time [mm:ss] or [h:mm:ss], then the speaker.',
-    'Answer with JSON only: {"topics": [{"at": "mm:ss", "title": "..."}], "overview": "..."}.',
+    'Answer with JSON only: {"topics": [{"at": "mm:ss", "title": "..."}], "overview": "...", "speakers": {"Speaker 1": "real name"}}.',
     '"topics": in order, each "at" being the time of the line where the topic starts; the first topic starts at the first line. Between 2 and 20 topics, depending on the length.',
     '"overview": Markdown, only what the instructions below ask for (an overview, a summary, decisions, action items…); an empty string if they ask for nothing of the kind.',
+    '"speakers": the real name of each speaker as named in the transcript lines, or "" when unknown. Omit the key entirely when there are no speakers.',
     'Write in the language spoken in the recording.',
+    ...(noteCtx !== undefined && noteCtx.trim() !== ''
+      ? [
+          '',
+          'A handwritten note was taken at the start of this recording (its first page: title, participants, agenda):',
+          '--- NOTE ---',
+          noteCtx.trim(),
+          '--- END NOTE ---',
+          "Take the speakers' real names from the note; do not invent any. Do not copy the note into the answer.",
+        ]
+      : []),
     '',
     'Instructions:',
     userPrompt.trim() || DEFAULT_TOPICS_PROMPT,
   ].join('\n'),
-  text: transcriptLines(tr),
+  text: transcriptLines(tr, speakers),
 });
 
 const seconds = (v: unknown): number | null => {
@@ -466,10 +491,21 @@ const seconds = (v: unknown): number | null => {
     : Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 };
 
-// The model's answer, or null when it is not one.
+// "Speaker 1" / "speaker_1" / "1" → the internal id "speaker_1".
+export const normSpeakerKey = (k: string): string | null => {
+  const m = /^(?:speaker[ _]?)?(\d+)$/i.exec(k.trim());
+  return m === null ? null : `speaker_${m[1]}`;
+};
+
+// The model's answer, or null when it is not one. 1.5: "speakers" too —
+// the real names of the speakers, from the linked note when there is one.
 export const parseTopics = (
   text: string,
-): {topics: Topic[]; overview: string} | null => {
+): {
+  topics: Topic[];
+  overview: string;
+  speakers?: Record<string, string>;
+} | null => {
   const body = text
     .replace(/^\s*```(?:json)?\s*/i, '')
     .replace(/\s*```\s*$/, '');
@@ -479,7 +515,7 @@ export const parseTopics = (
   } catch {
     return null;
   }
-  const r = o as {topics?: unknown; overview?: unknown};
+  const r = o as {topics?: unknown; overview?: unknown; speakers?: unknown};
   if (!Array.isArray(r?.topics)) {
     return null;
   }
@@ -494,8 +530,24 @@ export const parseTopics = (
   if (topics.length === 0) {
     return null;
   }
+  let speakers: Record<string, string> | undefined;
+  if (r.speakers !== null && typeof r.speakers === 'object') {
+    const map: Record<string, string> = {};
+    for (const [k, v] of Object.entries(
+      r.speakers as Record<string, unknown>,
+    )) {
+      const key = normSpeakerKey(k);
+      if (key !== null && typeof v === 'string' && v.trim() !== '') {
+        map[key] = v.trim().slice(0, 60);
+      }
+    }
+    if (Object.keys(map).length > 0) {
+      speakers = map;
+    }
+  }
   return {
     topics,
     overview: typeof r.overview === 'string' ? r.overview.trim() : '',
+    ...(speakers !== undefined ? {speakers} : {}),
   };
 };

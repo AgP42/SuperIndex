@@ -25,11 +25,19 @@ export type AudioRec = {
   doneAt?: number;
   error?: string;
   usd?: number;
+  // 1.5: link to the handwritten note taken at the same time (its stamped
+  // page feeds the topics call: title, participants, agenda, speaker names)
+  linkNote?: boolean;
+  note?: string | null; // the chosen .note
+  notePage?: number | null; // 0-based, the stamped page
 };
 
 export type AudioState = {
   ignored: Record<string, true>; // source key → ignored
   recs: Record<string, AudioRec>;
+  // 1.5: by recording stem, the handwritten note to link (chosen in the
+  // recordings list, before or after the preparation)
+  links?: Record<string, {note: string; notePage: number}>;
 };
 
 export const sourceKey = (f: AudioSource): string =>
@@ -47,7 +55,7 @@ export const readAudioState = async (): Promise<AudioState> => {
     ? null
     : await readStateJson(f, stateBackup('audio.json'))) ??
     {}) as Partial<AudioState>;
-  return {ignored: o.ignored ?? {}, recs: o.recs ?? {}};
+  return {ignored: o.ignored ?? {}, recs: o.recs ?? {}, links: o.links ?? {}};
 };
 
 const queue = makeWriteQueue();
