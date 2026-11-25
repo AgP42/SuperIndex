@@ -8,7 +8,7 @@ import {isExcluded} from '../core/export/exclude';
 import {noteName} from '../core/export/naming';
 import {exportDirOf} from '../core/export/layout';
 import {pagesToMd} from '../core/text/mdBlocks';
-import {docKind, docName} from '../core/docs/docs';
+import {docKind, docName, fileDocKind} from '../core/docs/docs';
 import {docMdPath} from './docs';
 
 export type ReaderDoc = {
@@ -27,7 +27,8 @@ export const loadReaderDoc = async (
   s: Settings,
   notePath: string,
 ): Promise<ReaderDoc> => {
-  if (/\.(md|txt)$/i.test(notePath)) {
+  const fk = fileDocKind(notePath);
+  if (fk !== null) {
     // a recording's transcript (1.1), or any .md / .txt found by name (1.2):
     // the tablet cannot open them, the reader does
     const raw = await readTextFileUtf8(notePath).catch(() => null);
@@ -44,12 +45,13 @@ export const loadReaderDoc = async (
       };
     }
     // a .txt is shown as it is: its lines kept, nothing taken as Markdown
-    const md = /\.txt$/i.test(notePath)
-      ? `# ${title}\n\n${raw
-          .replace(/^(\s*)([#>*\-+|`~])/gm, '$1\\$2')
-          .replace(/^(\s*\d+)([.)])/gm, '$1\\$2')
-          .replace(/\n/g, '  \n')}`
-      : raw;
+    const md =
+      fk === 'txt'
+        ? `# ${title}\n\n${raw
+            .replace(/^(\s*)([#>*\-+|`~])/gm, '$1\\$2')
+            .replace(/^(\s*\d+)([.)])/gm, '$1\\$2')
+            .replace(/\n/g, '  \n')}`
+        : raw;
     return {title, md, source: 'mistral', file: notePath};
   }
   if (docKind(notePath) !== null) {

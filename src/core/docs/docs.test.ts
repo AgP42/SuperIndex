@@ -1,4 +1,4 @@
-import {docKind, docMd, docName} from './docs';
+import {docKind, docMd, docName, fileDocKind} from './docs';
 
 describe('documents', () => {
   it('knows its files', () => {
@@ -6,6 +6,10 @@ describe('documents', () => {
     expect(docKind('b.epub')).toBe('epub');
     expect(docKind('c.note')).toBeNull();
     expect(docName('/x/Rapport annuel.pdf')).toBe('Rapport annuel');
+    expect(fileDocKind('a.MD')).toBe('md');
+    expect(fileDocKind('b.Txt')).toBe('txt');
+    expect(fileDocKind('c.note')).toBeNull();
+    expect(fileDocKind('d.markdown')).toBeNull();
   });
   it('writes a PDF page by page and a book chapter by chapter', () => {
     const pdf = docMd({
