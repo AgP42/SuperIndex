@@ -567,7 +567,7 @@ export const transcribeRec = async (
   if (s.audioHeadings === 'topics') {
     say('Mistral is finding the topics…');
     try {
-      data = (await askTopics(data)).data;
+      data = (await askTopics(s, data)).data;
     } catch (e) {
       await journal(
         `  no topics (${

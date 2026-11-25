@@ -11,6 +11,8 @@ import {
 } from './mistralNative';
 import {buildMd} from './mdRules';
 import {journal} from './journal';
+import {audioLink, notePageText} from './noteLinks';
+import {noteName} from '../core/export/naming';
 import {exportDirOf} from '../core/export/layout';
 import type {AudioData} from '../core/audio/audioData';
 import {sendChat} from '../core/mistral/mistral';
@@ -122,6 +124,7 @@ export const audioMdText = async (
     headings: s.audioHeadings,
     topics: d.topics,
     overview: d.overview,
+    speakers: d.speakersOk === true ? d.speakers : undefined,
   });
   return buildMd(s, 'audio', d.md, full, keep);
 };
@@ -147,6 +150,7 @@ export const writeAudioMd = async (
 const fetchJson: FetchFn = nativeFileFetch('', 180_000);
 
 export const askTopics = async (
+  s: Settings,
   d: AudioData,
 ): Promise<{data: AudioData; eur: number}> => {
   const key = await getApiKey();
@@ -157,7 +161,22 @@ export const askTopics = async (
     throw new Error('internet access refused');
   }
   const prompt = (await readTextFileUtf8(AUDIO_PROMPT).catch(() => null)) ?? '';
-  const req = topicsRequest(trOf(d), prompt);
+  // 1.5: the linked note's stamped page as context (title, participants,
+  // agenda, the speakers' real names)
+  const link = await audioLink(stemOf(d.md));
+  let noteCtx: string | undefined;
+  if (link !== null) {
+    noteCtx = (await notePageText(s, link.note, link.notePage)) ?? undefined;
+    await journal(
+      `  topics with the note ${noteName(link.note)} p. ${link.notePage + 1}${
+        noteCtx !== undefined
+          ? ` (${noteCtx.split(/\s+/).length} words)`
+          : ' (unreadable: sent without it)'
+      }`,
+      true,
+    ).catch(() => undefined);
+  }
+  const req = topicsRequest(trOf(d), prompt, noteCtx, d.speakers);
   const r = await sendChat(
     fetchJson,
     {
@@ -189,11 +208,20 @@ export const askTopics = async (
       TOPICS_EUR_PER_MTOK_IN) /
     1e6;
   await journal(
-    `  topics: ${got.topics.length}${
-      got.overview ? ' + overview' : ''
+    `  topics: ${got.topics.length}${got.overview ? ' + overview' : ''}${
+      got.speakers !== undefined
+        ? ` + ${Object.keys(got.speakers).length} speaker name(s)`
+        : ''
     } · ≈ ${eur.toFixed(3)} €`,
   ).catch(() => undefined);
-  const data = {...d, topics: got.topics, overview: got.overview};
+  const data = {
+    ...d,
+    topics: got.topics,
+    overview: got.overview,
+    ...(got.speakers !== undefined
+      ? {speakers: got.speakers, speakersOk: false} // the user confirms in the list
+      : {}),
+  };
   await saveAudioData(data);
   return {data, eur};
 };
