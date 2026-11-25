@@ -271,4 +271,39 @@ describe('topics by Mistral (1.3)', () => {
     expect(parseTopics('nope')).toBeNull();
     expect(parseTopics('{"topics":[]}')).toBeNull();
   });
+  it('1.5: reads the speakers map and normalizes its keys', () => {
+    const r = parseTopics(
+      '{"topics":[{"at":"00:00","title":"A"}],"overview":"","speakers":{"Speaker 1":"Alice","2":"Bob","speaker_3":""}}',
+    );
+    expect(r?.speakers).toEqual({speaker_1: 'Alice', speaker_2: 'Bob'});
+    expect(
+      parseTopics('{"topics":[{"at":"00:00","title":"A"}]}')?.speakers,
+    ).toBeUndefined();
+  });
+  it('1.5: puts the linked note page in the request, and names speakers from it', () => {
+    const tr = {
+      text: 'x',
+      language: 'fr',
+      seconds: 60,
+      segments: [
+        {start: 0, end: 30, text: 'Bonjour.', speaker: 'speaker_1'},
+        {start: 30, end: 60, text: 'Salut.', speaker: 'speaker_2'},
+      ],
+    };
+    const r = topicsRequest(
+      tr as never,
+      'Overview.',
+      'Réunion projet\nParticipants: Alice, Bob',
+      {speaker_1: 'Alice'},
+    );
+    expect(r.system).toContain('--- NOTE ---');
+    expect(r.system).toContain('Participants: Alice, Bob');
+    expect(r.system).toContain('do not invent any');
+    expect(r.system).toContain('"speakers"');
+    expect(r.text).toContain('[00:00] Alice:'); // the known name, not "Speaker 1"
+    expect(r.text).toContain('[00:30] Speaker 2:');
+    const plain = topicsRequest(tr as never, 'Overview.');
+    expect(plain.system).not.toContain('--- NOTE ---');
+    expect(plain.text).toContain('[00:00] Speaker 1:');
+  });
 });

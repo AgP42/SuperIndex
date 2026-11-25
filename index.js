@@ -18,6 +18,7 @@ import {setSettingsGate} from './src/native/settings';
 import {log, logAlways} from './src/core/util/log';
 import {openPanel} from './src/native/panelWindow';
 import {panelView} from './src/native/panelMode';
+import {loadUserTexts} from './src/native/userTexts';
 
 const TAG = '[SuperIndex]';
 const BUTTON_ID = 100;
@@ -34,6 +35,10 @@ setSettingsGate(() => ensurePluginPermissions());
 ensurePluginPermissions()
   .then(ok => log(`${TAG} permissions granted: ${ok}`))
   .catch(() => {});
+
+// 1.5.3: the reference texts (glossaries, prompts) into memory once, not read
+// per request (migrates the MyStyle files of <= 1.5.2 on first launch).
+loadUserTexts().catch(() => {});
 
 AppRegistry.registerComponent(appName, () => App);
 AppRegistry.registerComponent('SuperIndexPanel', () => Panel);

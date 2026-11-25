@@ -3,13 +3,7 @@
 // kept on the SD card) → transcribed by Mistral Voxtral in parts of 40 min
 // at most → <export folder>/Audio/<YYYY-MM>/<stem>_Voxtral.md. Each step is
 // in the journal. Nothing is sent twice: audio.json remembers every file.
-import {
-  listDirNative,
-  pluginDir,
-  readStateJson,
-  readTextFileUtf8,
-  writeTextAtomic,
-} from './fs';
+import {listDirNative, pluginDir, readStateJson, writeTextAtomic} from './fs';
 import {overlayModule} from './overlayModule';
 import {USER_DIR, type Settings} from './settings';
 import {
@@ -27,6 +21,7 @@ import {
   type AudioRec,
   type AudioSource,
 } from './audioStore';
+import {audioLink} from './noteLinks';
 import {
   AUDIO_MODELS,
   PART_MAX_S,
@@ -47,7 +42,7 @@ import {base64ToBytes} from '../core/util/base64';
 import {MISTRAL_API} from '../core/mistral/http';
 import {askTopics, dataOf, saveAudioData, writeAudioMd} from './audioMd';
 
-export const AUDIO_GLOSSARY = `${USER_DIR}/audio-glossary.txt`;
+import {getUserText, USER_TEXTS} from './userTexts';
 export const SD_AUDIO = 'SuperIndex-Audio';
 const REQUEST_MS = 300_000; // 30 min of audio took 55 s; room for slow Wi-Fi
 const AAC_RATE = 16000; // measured: same transcript, 30 min → 7.4 MB
@@ -145,6 +140,8 @@ export type Found = {
   sources: string[];
   groups: AudioGroup[]; // new recordings, the parts of one meeting together
   prepared: AudioRec[];
+  // 1.5: the transcribed ones too, to link a note and confirm the speakers
+  done: AudioRec[];
   ignored: number;
 };
 
@@ -181,6 +178,9 @@ export const findRecordings = async (s: Settings): Promise<Found> => {
     prepared: Object.values(st.recs)
       .filter(r => r.state !== 'done')
       .sort((a, b) => (b.start ?? b.preparedAt) - (a.start ?? a.preparedAt)),
+    done: Object.values(st.recs)
+      .filter(r => r.state === 'done')
+      .sort((a, b) => (b.start ?? b.doneAt ?? 0) - (a.start ?? a.doneAt ?? 0)),
     ignored: Object.keys(st.ignored).length,
   };
 };
@@ -349,13 +349,13 @@ export const prepareGroup = async (
 
 // ---- Transcribe ----------------------------------------------------------------
 
-// The names sent to Voxtral: audio-glossary.txt, then the glossary's.
+// The names sent to Voxtral: the audio glossary, then the notes' one.
 export const audioTerms = async (s: Settings): Promise<string[]> => {
   if (!s.audioGlossary) {
     return [];
   }
   const g = await readGlossary();
-  const a = (await readTextFileUtf8(AUDIO_GLOSSARY).catch(() => null)) ?? '';
+  const a = await getUserText(USER_TEXTS.audioGlossary);
   return glossaryTerms(`${a}\n${g}`);
 };
 
@@ -564,10 +564,17 @@ export const transcribeRec = async (
   });
   // 1.3: the data kept first (the search reads it; the .md is built from it)
   await saveAudioData(data);
-  if (s.audioHeadings === 'topics') {
-    say('Mistral is finding the topics…');
+  // 1.5: the topics call also runs when a note is linked, whatever the
+  // headings mode: the note feeds the overview and the speakers' names
+  const linked = (await audioLink(rec.stem)) !== null;
+  if (s.audioHeadings === 'topics' || linked) {
+    say(
+      linked
+        ? 'Mistral is finding the topics (with the linked note)…'
+        : 'Mistral is finding the topics…',
+    );
     try {
-      data = (await askTopics(data)).data;
+      data = (await askTopics(s, data)).data;
     } catch (e) {
       await journal(
         `  no topics (${

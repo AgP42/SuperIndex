@@ -265,7 +265,7 @@ const topicsForAllNow = async (
             cur,
         );
       }
-      const r = await askTopics(d);
+      const r = await askTopics(s, d);
       out.eur += r.eur;
       await writeAudioMd(s, r.data);
       out.done++;
