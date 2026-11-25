@@ -1,0 +1,17 @@
+{
+  "name": "SuperIndex",
+  "desc": "Exports handwritten notes, PDFs/EPUBs and recordings to Markdown with Mistral, searches and reads them, and backs up the tablet (SD card, kDrive).",
+  "iconPath": "assets/icon.png",
+  "versionName": "1.4.2",
+  "versionCode": "32",
+  "pluginID": "superindex",
+  "pluginKey": "SuperIndex",
+  "jsMainPath": "index",
+  "author": "AgP42",
+  "uses-permissions": [
+    "plugin.permission.FILE:READ",
+    "plugin.permission.FILE:WRITE",
+    "plugin.permission.FILE:DELETE",
+    "plugin.permission.INTERNET"
+  ]
+}
