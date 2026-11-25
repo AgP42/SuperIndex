@@ -54,11 +54,7 @@ import {
   type CleanupFile,
 } from './src/native/folderTools';
 import {
-  GLOSSARY_FILE,
-  PROMPT_FILE,
-  readGlossary,
   getApiKey,
-  readPromptFiles,
   listKeys,
   pickKeySlot,
   removeKeySlot,
@@ -67,17 +63,24 @@ import {
   saveKey,
   subscribeKeys,
 } from './src/native/mistralNative';
-import {DEFAULT_PROMPT, modelSpec} from './src/core/mistral/transcribe';
+import {modelSpec} from './src/core/mistral/transcribe';
 import {readTextFileUtf8, writeTextAtomic} from './src/native/fs';
-import {AUDIO_GLOSSARY} from './src/native/audio';
 import {templateFile} from './src/native/mdRules';
+import {
+  exportUserText,
+  getUserText,
+  importUserText,
+  setUserText,
+  subscribeUserTexts,
+  USER_TEXTS,
+  type UserTextName,
+} from './src/native/userTexts';
 import {
   exampleMd,
   rebuildAll,
   recordingsWithoutTopics,
   topicsForAll,
 } from './src/native/mdRebuild';
-import {AUDIO_PROMPT} from './src/native/audioMd';
 import {DEFAULT_TOPICS_PROMPT} from './src/core/audio/voxtral';
 import {MdReader} from './src/ui/reader/MdReader';
 import {
@@ -578,10 +581,10 @@ function SettingsScreen(props: {
                 {s.audioGlossary && (
                   <>
                     <Label>Audio glossary</Label>
-                    <TextFileEditor
-                      path={AUDIO_GLOSSARY}
+                    <UserTextEditor
+                      name={USER_TEXTS.audioGlossary}
                       placeholder="names of people, places, products said aloud, one per line"
-                      hint="Saved in MyStyle/Plugins/SuperIndex/audio-glossary.txt. The notes' glossary (Transcript of the notes) is sent too."
+                      hint="Reference: handwritten in the plugin, cached; the MyStyle copy (audio-glossary.txt) is moved by Export/Import. The notes' glossary is sent too."
                     />
                   </>
                 )}
@@ -2718,11 +2721,11 @@ function AudioHeadingsSection(props: {
             recorded.
           </Text>
           <Label>Your instructions (optional)</Label>
-          <TextFileEditor
-            path={AUDIO_PROMPT}
+          <UserTextEditor
+            name={USER_TEXTS.audioPrompt}
             placeholder={`${DEFAULT_TOPICS_PROMPT}\nAlso write an overview: the context, the decisions, the actions with who does them.`}
             minLines={3}
-            hint="Saved in MyStyle/Plugins/SuperIndex/audio-prompt.md. What you ask for besides the topics (an overview, decisions, action items…) goes under the title, in “## Overview”."
+            hint="Reference: audio-prompt.md (private, cached); MyStyle copy moved by Export/Import. What you ask for besides the topics (an overview, decisions, action items…) goes under the title, in “## Overview”."
           />
           <View style={{flexDirection: 'row', gap: 10, marginTop: z.gap}}>
             <Btn
@@ -2966,8 +2969,137 @@ function BuildRules(props: {
 }
 
 // The old settings glossary moved into glossary.txt, before the editor reads it.
-const migrateGlossary = (): Promise<void> =>
-  readGlossary().then(() => undefined);
+// 1.5.3: a reference text (glossary / prompt). The REFERENCE file is in the
+// plugin's private dir and cached in memory; the MyStyle/Plugins/SuperIndex/
+// copy (same name) is for the PC, moved only by the Export / Import buttons.
+function UserTextEditor(props: {
+  name: UserTextName;
+  placeholder: string;
+  hint: string;
+  minLines?: number;
+}): React.JSX.Element {
+  const z = useSizes();
+  const [text, setText] = useState<string | null>(null);
+  const [saved, setSaved] = useState('');
+  const [msg, setMsg] = useState('');
+  const {name} = props;
+  // what is on screen and what was last loaded, for the listener below
+  const shown = useRef<{text: string | null; saved: string}>({
+    text: null,
+    saved: '',
+  });
+  shown.current = {text, saved};
+  useEffect(() => {
+    let live = true;
+    const load = (changed?: UserTextName): void => {
+      if (changed !== undefined && changed !== name) {
+        return; // another reference text was saved
+      }
+      getUserText(name).then(t => {
+        // never wipe what the user is typing and has not saved (1.5.4)
+        const cur = shown.current;
+        if (live && (cur.text === null || cur.text === cur.saved)) {
+          setText(t);
+          setSaved(t);
+        }
+      });
+    };
+    load();
+    const unsub = subscribeUserTexts(load);
+    return () => {
+      live = false;
+      unsub();
+    };
+  }, [name]);
+  if (text === null) {
+    return <Text style={{fontSize: z.small, color: C.dim}}>…</Text>;
+  }
+  const save = (): void => {
+    setUserText(name, text).then(ok => {
+      setMsg(ok ? 'Saved (the reference file).' : 'Could not save.');
+      if (ok) {
+        setSaved(text);
+      }
+    });
+  };
+  const reread = (): void => {
+    getUserText(name).then(t => {
+      setText(t);
+      setSaved(t);
+      setMsg('Re-read from the reference file.');
+    });
+  };
+  const doExport = (): void => {
+    exportUserText(name).then(ok =>
+      setMsg(
+        ok
+          ? `Exported to MyStyle/Plugins/SuperIndex/${name} — edit it on the PC.`
+          : 'Could not export.',
+      ),
+    );
+  };
+  const doImport = (): void => {
+    importUserText(name).then(async r => {
+      const t = await getUserText(name);
+      setText(t);
+      setSaved(t);
+      setMsg(
+        r === 'imported'
+          ? `Imported from MyStyle (${t.length} chars).`
+          : r === 'same'
+          ? 'The MyStyle copy is already the same.'
+          : 'No MyStyle copy to import — export first, edit it on the PC.',
+      );
+    });
+  };
+  return (
+    <View>
+      <Field
+        value={text}
+        onChangeText={t => {
+          setText(t);
+          setMsg('');
+        }}
+        placeholder={props.placeholder}
+        multiline
+        style={{
+          minHeight: z.touch * (props.minLines ?? 2.5),
+          textAlignVertical: 'top',
+        }}
+      />
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 10,
+          marginTop: 6,
+        }}>
+        <Btn
+          label={`Save ${name}`}
+          on={text !== saved}
+          disabled={text === saved}
+          onPress={save}
+        />
+        <Btn label="Re-read" onPress={reread} />
+        <Text style={{flex: 1, fontSize: z.small, color: C.fg}}>{msg}</Text>
+      </View>
+      <View
+        style={{
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 10,
+          marginTop: 6,
+        }}>
+        <Btn label="Export to MyStyle" onPress={doExport} />
+        <Btn label="Import from MyStyle" onPress={doImport} />
+      </View>
+      <Text style={{fontSize: z.small, color: C.dim, marginTop: 4}}>
+        {props.hint}
+      </Text>
+    </View>
+  );
+}
 
 // 1.3: a small text file of the user's (glossary, template), edited here.
 // Read again before saving: it may have been edited from a PC meanwhile.
@@ -3263,15 +3395,6 @@ function MistralSection(props: {
 }): React.JSX.Element {
   const z = useSizes();
   const {s, set} = props;
-  const [files, setFiles] = useState<{
-    prompt: string | null;
-    glossary: string | null;
-  }>({prompt: null, glossary: null});
-  useEffect(() => {
-    readPromptFiles()
-      .then(setFiles)
-      .catch(() => undefined);
-  }, []);
   const spec = modelSpec(s.mistralModel, s.mistralCustom);
   if (props.part === 'key') {
     return (
@@ -3330,40 +3453,22 @@ function MistralSection(props: {
       <ModelTable current={s.mistralModel} />
 
       <Label>Glossary</Label>
-      <TextFileEditor
-        path={GLOSSARY_FILE}
-        before={migrateGlossary}
+      <UserTextEditor
+        name={USER_TEXTS.handwrittenGlossary}
         placeholder="names, acronyms, jargon you write often, one per line"
-        hint="The biggest quality lever. Saved in MyStyle/Plugins/SuperIndex/glossary.txt (also editable from a PC). Used for the notes and the recordings."
+        hint="The biggest quality lever. Reference file handwritten-glossary.txt (private, cached); the MyStyle copy is moved by Export/Import. Used for the notes and the recordings."
       />
       <Text style={{fontSize: z.small, color: C.dim, marginTop: z.gap}}>
         Pages already transcribed keep their text when you change the model, the
         prompt or the glossary: the new settings read only new or changed pages.
       </Text>
       <Label>Prompt</Label>
-      <Text style={{fontSize: z.small, color: C.dim}}>
-        {files.prompt !== null
-          ? `Using MyStyle/Plugins/SuperIndex/prompt.md (${files.prompt.length} characters).`
-          : 'The benched prompt (faithful transcription, light Markdown, drawings described, French/English/German, amounts in €). To change it, write MyStyle/Plugins/SuperIndex/prompt.md from a PC.'}
-      </Text>
-      <View
-        style={{
-          flexDirection: 'row',
-          flexWrap: 'wrap',
-          gap: 10,
-          marginTop: z.gap,
-        }}>
-        {files.prompt === null && (
-          <Btn
-            label="Create prompt.md"
-            onPress={() => {
-              writeTextAtomic(PROMPT_FILE, DEFAULT_PROMPT + '\n').then(() =>
-                readPromptFiles().then(setFiles),
-              );
-            }}
-          />
-        )}
-      </View>
+      <UserTextEditor
+        name={USER_TEXTS.handwrittenPrompt}
+        placeholder="The benched prompt: faithful transcription, light Markdown, drawings described, French/English/German, amounts in €."
+        minLines={4}
+        hint="Reference file handwritten-prompt.md (private, cached); MyStyle copy moved by Export/Import. Empty = the benched default prompt."
+      />
     </Section>
   );
 }

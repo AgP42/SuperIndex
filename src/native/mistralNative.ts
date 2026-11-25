@@ -5,11 +5,10 @@ import {rateReset} from '../core/mistral/rateGovernor';
 import {fnv} from '../core/util/hash';
 import {PluginManager} from 'sn-plugin-lib';
 import {overlayModule} from './overlayModule';
-import {USER_DIR, readSettings, updateSettings} from './settings';
+import {readSettings, updateSettings} from './settings';
 import {
   pluginDir,
   readStateJson,
-  readTextFileUtf8,
   readTextFileUtf8Ex,
   stateBackup,
   writeTextAtomic,
@@ -29,10 +28,9 @@ import {
 } from '../core/mistral/keyRing';
 import type {FetchFn} from '../core/mistral/types';
 
-// Text files the user can edit from a PC; when present they win over the
-// settings (typing a long prompt on e-ink is painful).
-export const PROMPT_FILE = `${USER_DIR}/prompt.md`;
-export const GLOSSARY_FILE = `${USER_DIR}/glossary.txt`;
+// 1.5.3: the prompt and glossary files live in the plugin's PRIVATE dir (see
+// userTexts.ts), read once into memory; the MyStyle copies are PC import/export.
+import {getUserText, setUserText, USER_TEXTS} from './userTexts';
 /* ---------------- API key ---------------- */
 
 // v0.5.2 (user): the keys live ONLY in the plugin's private folder
@@ -182,29 +180,30 @@ export const pickKeySlot = (i: number) => changeRing(r => pickKey(r, i));
 /* ---------------- prompt and glossary files ---------------- */
 
 export const readPromptFiles = async (): Promise<{
-  prompt: string | null;
-  glossary: string | null;
+  prompt: string;
+  glossary: string;
 }> => ({
-  prompt: await readTextFileUtf8(PROMPT_FILE).catch(() => null),
-  glossary: await readTextFileUtf8(GLOSSARY_FILE).catch(() => null),
+  prompt: await getUserText(USER_TEXTS.handwrittenPrompt),
+  glossary: await getUserText(USER_TEXTS.handwrittenGlossary),
 });
 
 // 1.3: the glossary is its file, the only source. The old settings field is
-// moved into it once (when the file is missing or blank), then emptied: a
-// glossary cleared in the plugin stays cleared.
+// moved into it once (when the file is blank), then emptied: a glossary
+// cleared in the plugin stays cleared.
 export const readGlossary = async (): Promise<string> => {
-  const f = await readTextFileUtf8(GLOSSARY_FILE).catch(() => null);
-  if (f !== null && f.trim() !== '') {
+  const f = await getUserText(USER_TEXTS.handwrittenGlossary);
+  if (f.trim() !== '') {
     return f;
   }
   const old = (await readSettings()).glossary;
   if (old.trim() === '') {
-    return f ?? '';
+    return f;
   }
-  if (await writeTextAtomic(GLOSSARY_FILE, `${old.trim()}\n`)) {
+  // the old field is emptied only once its text is safely in the file
+  if (await setUserText(USER_TEXTS.handwrittenGlossary, old.trim())) {
     await updateSettings({glossary: ''});
   }
-  return old;
+  return old.trim();
 };
 
 /* ---------------- permission ---------------- */
