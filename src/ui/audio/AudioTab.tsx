@@ -21,7 +21,12 @@ import {AUDIO_MODELS, audioModelId, clock} from '../../core/audio/voxtral';
 import {groupStem, type AudioGroup} from '../../core/audio/group';
 import {findNoteCandidates, setAudioLink} from '../../native/noteLinks';
 import {readAudioState} from '../../native/audioStore';
-import {readAudioData, saveAudioData, writeAudioMd} from '../../native/audioMd';
+import {
+  askTopics,
+  readAudioData,
+  saveAudioData,
+  writeAudioMd,
+} from '../../native/audioMd';
 import {noteName} from '../../core/export/naming';
 import type {NoteCandidate} from '../../core/links';
 import type {AudioData} from '../../core/audio/audioData';
@@ -94,7 +99,7 @@ export function AudioTab(props: {
           .then(st => live.current && setLinks(st.links ?? {}))
           .catch(() => undefined);
         Promise.all(
-          f.prepared.map(
+          [...f.prepared, ...f.done].map(
             async r =>
               [r.stem, await readAudioData(r.stem).catch(() => null)] as const,
           ),
@@ -222,6 +227,20 @@ export function AudioTab(props: {
     );
   // 1.5: the speakers Mistral named from the note: confirm or correct, then
   // they go into the .md as they are
+  // 1.5: ask Mistral again, now with the linked note (a transcript made
+  // before the link was set has no note-fed overview / speaker names)
+  const rerunTopics = (stem: string): void => {
+    const d = spk[stem];
+    if (d === null || d === undefined) {
+      return;
+    }
+    askTopics(s, d)
+      .then(async r => {
+        await writeAudioMd(s, r.data);
+        setSpk(p => ({...p, [stem]: r.data}));
+      })
+      .catch(oops);
+  };
   const confirmSpeakers = (stem: string): void => {
     const d = spk[stem];
     if (d?.speakers === undefined) {
@@ -470,6 +489,45 @@ export function AudioTab(props: {
           </Text>
         </>
       )}
+
+      {label(`TRANSCRIBED · ${found.done.length}`)}
+      {found.done.length > 0 &&
+        found.done.map(r => (
+          <View
+            key={r.id}
+            style={{
+              borderBottomWidth: 1,
+              borderColor: C.faint,
+              paddingVertical: 6,
+            }}>
+            <View style={{flexDirection: 'row', alignItems: 'center'}}>
+              <View style={{flex: 1}}>
+                <Text
+                  style={{fontSize: z.font, fontWeight: '700', color: C.fg}}>
+                  {r.stem.replace('_', ' ').replace(/(\d\d)(\d\d)$/, '$1:$2')}
+                </Text>
+                <Text
+                  style={{fontSize: z.small, color: C.dim}}
+                  numberOfLines={1}>
+                  {r.seconds !== null ? clock(r.seconds) : ''}
+                </Text>
+              </View>
+              <LinkToggle
+                on={links[r.stem] !== undefined}
+                onPress={() =>
+                  toggleLink(r.stem, r.start ?? r.sources[0]?.mtime ?? null)
+                }
+              />
+              {links[r.stem] !== undefined && (
+                <Btn label="Topics again" onPress={() => rerunTopics(r.stem)} />
+              )}
+            </View>
+            {linkLine(r.stem)}
+            {candBlock(r.stem)}
+            {spkBlock(r.stem)}
+          </View>
+        ))}
+
       {found.ignored > 0 && (
         <TouchableOpacity
           onPress={() => forgetIgnored().then(look).catch(oops)}
