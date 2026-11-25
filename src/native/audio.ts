@@ -146,6 +146,8 @@ export type Found = {
   sources: string[];
   groups: AudioGroup[]; // new recordings, the parts of one meeting together
   prepared: AudioRec[];
+  // 1.5: the transcribed ones too, to link a note and confirm the speakers
+  done: AudioRec[];
   ignored: number;
 };
 
@@ -182,6 +184,9 @@ export const findRecordings = async (s: Settings): Promise<Found> => {
     prepared: Object.values(st.recs)
       .filter(r => r.state !== 'done')
       .sort((a, b) => (b.start ?? b.preparedAt) - (a.start ?? a.preparedAt)),
+    done: Object.values(st.recs)
+      .filter(r => r.state === 'done')
+      .sort((a, b) => (b.start ?? b.doneAt ?? 0) - (a.start ?? a.doneAt ?? 0)),
     ignored: Object.keys(st.ignored).length,
   };
 };

@@ -43,6 +43,13 @@ la note — sans noyer la requête.
   repart dans la requête. Pas de candidat dans la fenêtre, note illisible, ou
   requête en échec : le flux d'avant, rien n'est perdu (le transcript Voxtral
   et son .md restent).
+- Les enregistrements **déjà transcrits** restent dans la liste (section
+  « TRANSCRIBED ») : on peut y poser le lien 🔗 (la requête topics est relancée
+  avec la note via « Topics again »), et y confirmer les noms de speakers
+  proposés — sans quoi le .md garde « Speaker N ».
+- La requête topics part aussi quand un lien existe, **quel que soit le réglage
+  des headings** (avant : seulement `topics`) : la note alimente l'overview et
+  les noms, même en mode « time ».
 
 ## Garde-fous
 
