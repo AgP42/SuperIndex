@@ -27,6 +27,7 @@ import {
   type AudioRec,
   type AudioSource,
 } from './audioStore';
+import {audioLink} from './noteLinks';
 import {
   AUDIO_MODELS,
   PART_MAX_S,
@@ -564,8 +565,15 @@ export const transcribeRec = async (
   });
   // 1.3: the data kept first (the search reads it; the .md is built from it)
   await saveAudioData(data);
-  if (s.audioHeadings === 'topics') {
-    say('Mistral is finding the topics…');
+  // 1.5: the topics call also runs when a note is linked, whatever the
+  // headings mode: the note feeds the overview and the speakers' names
+  const linked = (await audioLink(rec.stem)) !== null;
+  if (s.audioHeadings === 'topics' || linked) {
+    say(
+      linked
+        ? 'Mistral is finding the topics (with the linked note)…'
+        : 'Mistral is finding the topics…',
+    );
     try {
       data = (await askTopics(s, data)).data;
     } catch (e) {

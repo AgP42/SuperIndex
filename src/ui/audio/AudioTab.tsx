@@ -345,10 +345,14 @@ export function AudioTab(props: {
                       onPress={() => toggle(g.id)}
                     />
                   </View>
-                  <Check
-                    label="Note"
+                  <LinkToggle
                     on={links[stem] !== undefined}
-                    onPress={() => toggleLink(stem, g.start?.getTime() ?? null)}
+                    onPress={() =>
+                      toggleLink(
+                        stem,
+                        g.start?.getTime() ?? g.files[0]?.mtime ?? null,
+                      )
+                    }
                   />
                   <TouchableOpacity
                     onPress={() => ignoreGroup(g).then(look).catch(oops)}
@@ -422,10 +426,11 @@ export function AudioTab(props: {
                       .join(' · ')}
                   </Text>
                 </View>
-                <Check
-                  label="Note"
+                <LinkToggle
                   on={links[r.stem] !== undefined}
-                  onPress={() => toggleLink(r.stem, r.start)}
+                  onPress={() =>
+                    toggleLink(r.stem, r.start ?? r.sources[0]?.mtime ?? null)
+                  }
                 />
                 <TouchableOpacity
                   onPress={() => unprepare(r).then(look).catch(oops)}
@@ -481,5 +486,29 @@ export function AudioTab(props: {
         </TouchableOpacity>
       )}
     </ScrollView>
+  );
+}
+
+// 1.5: a compact link toggle for the row (a full Check with its label would
+// squeeze the title in the 540 dp window): a 🔗, dim when no note is linked.
+function LinkToggle(props: {
+  on: boolean;
+  onPress: () => void;
+}): React.JSX.Element {
+  const z = useSizes();
+  return (
+    <TouchableOpacity
+      onPress={props.onPress}
+      accessibilityLabel="Link to a handwritten note"
+      style={{
+        width: 44,
+        height: z.touch,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}>
+      <Text style={{fontSize: z.font + 2, color: props.on ? C.fg : C.dim}}>
+        {'🔗'}
+      </Text>
+    </TouchableOpacity>
   );
 }
