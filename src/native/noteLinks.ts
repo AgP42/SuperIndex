@@ -102,6 +102,10 @@ export const notePageText = async (
   notePath: string,
   page0: number,
 ): Promise<string | null> => {
+  // a note made private after the link is never read (rule 2)
+  if (isExcluded(notePath, s.excluded)) {
+    return null;
+  }
   const md = await readTextFileUtf8(transcriptFile(s, notePath)).catch(
     () => null,
   );

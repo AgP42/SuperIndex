@@ -30,14 +30,17 @@ const LEGACY_MYSTYLE: Record<UserTextName, string> = {
 };
 
 let cache: Record<string, string> | null = null;
-const listeners = new Set<() => void>();
-export const subscribeUserTexts = (fn: () => void): (() => void) => {
+// a listener gets the name that changed, or undefined when all were reloaded
+const listeners = new Set<(name?: UserTextName) => void>();
+export const subscribeUserTexts = (
+  fn: (name?: UserTextName) => void,
+): (() => void) => {
   listeners.add(fn);
   return () => {
     listeners.delete(fn);
   };
 };
-const notify = (): void => listeners.forEach(fn => fn());
+const notify = (name?: UserTextName): void => listeners.forEach(fn => fn(name));
 
 const privPath = async (name: string): Promise<string | null> => {
   const d = await pluginDir();
@@ -98,7 +101,7 @@ export const setUserText = async (
       cache = {};
     }
     cache[name] = text;
-    notify();
+    notify(name);
   }
   return ok;
 };

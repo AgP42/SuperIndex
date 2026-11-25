@@ -37,6 +37,18 @@ const short = (p: string): string =>
     .replace(/^\/storage\/emulated\/0\//, '')
     .replace(/^\/(storage|mnt\/media_rw)\/[0-9A-F-]+\//i, 'USB or card/');
 
+// 1.5.4: a file's date is when it was closed, at the END of the recording.
+// With no date in the name, its start is the last part's date minus the
+// length (the parts follow each other).
+const startFromMtime = (
+  files: ReadonlyArray<{mtime: number}>,
+  seconds: number | null,
+): number | null => {
+  const last = files[files.length - 1];
+  return last === undefined || last.mtime <= 0
+    ? null
+    : last.mtime - (seconds ?? 0) * 1000;
+};
 export function AudioTab(props: {
   s: Settings;
   onSettings: () => void;
@@ -57,6 +69,9 @@ export function AudioTab(props: {
   } | null>(null);
   const [spk, setSpk] = useState<Record<string, AudioData | null>>({});
   const [spkEdit, setSpkEdit] = useState<Record<string, string>>({});
+  // 1.5.4: the recordings whose topics are being asked again (one paid call each)
+  const [asking, setAsking] = useState<Record<string, true>>({});
+  const askingNow = useRef(new Set<string>());
   // 1.3.6: a recording seen before keeps its tick (a new look re-ticked
   // all); a new one is ticked
   const seen = useRef(new Set<string>());
@@ -229,17 +244,35 @@ export function AudioTab(props: {
   // they go into the .md as they are
   // 1.5: ask Mistral again, now with the linked note (a transcript made
   // before the link was set has no note-fed overview / speaker names)
+  // the names typed for a recording, forgotten once saved or replaced
+  const dropEdits = (stem: string): void =>
+    setSpkEdit(e =>
+      Object.fromEntries(
+        Object.entries(e).filter(([k]) => !k.startsWith(`${stem}|`)),
+      ),
+    );
   const rerunTopics = (stem: string): void => {
     const d = spk[stem];
-    if (d === null || d === undefined) {
+    if (d === null || d === undefined || askingNow.current.has(stem)) {
       return;
     }
+    askingNow.current.add(stem); // set at once: a second tap cannot pass
+    setAsking(a => ({...a, [stem]: true}));
     askTopics(s, d)
       .then(async r => {
         await writeAudioMd(s, r.data);
         setSpk(p => ({...p, [stem]: r.data}));
+        dropEdits(stem);
       })
-      .catch(oops);
+      .catch(oops)
+      .finally(() => {
+        askingNow.current.delete(stem);
+        setAsking(a => {
+          const n = {...a};
+          delete n[stem];
+          return n;
+        });
+      });
   };
   const confirmSpeakers = (stem: string): void => {
     const d = spk[stem];
@@ -256,12 +289,16 @@ export function AudioTab(props: {
     const nd: AudioData = {...d, speakers, speakersOk: true};
     saveAudioData(nd)
       .then(() => writeAudioMd(s, nd))
-      .then(() => setSpk(p => ({...p, [stem]: nd})))
+      .then(() => {
+        setSpk(p => ({...p, [stem]: nd}));
+        dropEdits(stem);
+      })
       .catch(oops);
   };
   const spkBlock = (stem: string): React.JSX.Element | null => {
     const d = spk[stem];
-    if (d?.speakers === undefined || d.speakersOk === true) {
+    // hidden while Mistral is asked again: its answer replaces these names
+    if (d?.speakers === undefined || d.speakersOk === true || asking[stem]) {
       return null;
     }
     return (
@@ -369,7 +406,8 @@ export function AudioTab(props: {
                     onPress={() =>
                       toggleLink(
                         stem,
-                        g.start?.getTime() ?? g.files[0]?.mtime ?? null,
+                        g.start?.getTime() ??
+                          startFromMtime(g.files, g.seconds),
                       )
                     }
                   />
@@ -448,7 +486,10 @@ export function AudioTab(props: {
                 <LinkToggle
                   on={links[r.stem] !== undefined}
                   onPress={() =>
-                    toggleLink(r.stem, r.start ?? r.sources[0]?.mtime ?? null)
+                    toggleLink(
+                      r.stem,
+                      r.start ?? startFromMtime(r.sources, r.seconds),
+                    )
                   }
                 />
                 <TouchableOpacity
@@ -515,11 +556,17 @@ export function AudioTab(props: {
               <LinkToggle
                 on={links[r.stem] !== undefined}
                 onPress={() =>
-                  toggleLink(r.stem, r.start ?? r.sources[0]?.mtime ?? null)
+                  toggleLink(
+                    r.stem,
+                    r.start ?? startFromMtime(r.sources, r.seconds),
+                  )
                 }
               />
               {links[r.stem] !== undefined && (
-                <Btn label="Topics again" onPress={() => rerunTopics(r.stem)} />
+                <Btn
+                  label={asking[r.stem] ? 'Asking Mistral…' : 'Topics again'}
+                  onPress={() => rerunTopics(r.stem)}
+                />
               )}
             </View>
             {linkLine(r.stem)}

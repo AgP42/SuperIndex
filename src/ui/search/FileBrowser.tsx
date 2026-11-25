@@ -30,23 +30,35 @@ export function FileBrowser(props: {
   const cur = props.cur;
   const [roots, setRoots] = useState<string[]>([INTERNAL]);
   const [entries, setEntries] = useState<DirListing | null>(null);
+  const [failed, setFailed] = useState(false); // the folder could not be read
 
   useEffect(() => {
-    listStorageVolumesNative().then(v =>
-      setRoots([
-        INTERNAL,
-        ...v.filter(x => x !== INTERNAL && !x.startsWith(`${INTERNAL}/`)),
-      ]),
-    );
+    listStorageVolumesNative()
+      .then(v =>
+        setRoots([
+          INTERNAL,
+          ...v.filter(x => x !== INTERNAL && !x.startsWith(`${INTERNAL}/`)),
+        ]),
+      )
+      .catch(() => undefined); // the internal storage alone
   }, []);
   useEffect(() => {
     let live = true;
     setEntries(null);
-    listDirNative(cur).then(l => {
-      if (live) {
-        setEntries(l);
-      }
-    });
+    setFailed(false);
+    listDirNative(cur)
+      .then(l => {
+        if (live) {
+          setEntries(l ?? []);
+          setFailed(l === null);
+        }
+      })
+      .catch(() => {
+        if (live) {
+          setEntries([]);
+          setFailed(true);
+        }
+      });
     return () => {
       live = false;
     };
@@ -117,6 +129,10 @@ export function FileBrowser(props: {
         {entries === null ? (
           <Text style={{padding: z.pad, color: C.dim, fontSize: z.font}}>
             Reading…
+          </Text>
+        ) : failed ? (
+          <Text style={{padding: z.pad, color: C.dim, fontSize: z.font}}>
+            This folder cannot be read.
           </Text>
         ) : dirs.length + files.length === 0 ? (
           <Text style={{padding: z.pad, color: C.dim, fontSize: z.font}}>
