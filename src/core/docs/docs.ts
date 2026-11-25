@@ -10,6 +10,11 @@ export const docKind = (name: string): DocKind | null =>
 export const docName = (path: string): string =>
   path.slice(path.lastIndexOf('/') + 1).replace(/\.(pdf|epub)$/i, '');
 
+// The text files the reader opens (the tablet cannot): .md and .txt.
+export type FileDocKind = 'md' | 'txt';
+export const fileDocKind = (name: string): FileDocKind | null =>
+  /\.md$/i.test(name) ? 'md' : /\.txt$/i.test(name) ? 'txt' : null;
+
 export type OcrPage = {p: number; md: string}; // 0-based page
 export type Chapter = {title: string; text: string};
 
