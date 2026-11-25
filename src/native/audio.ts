@@ -3,13 +3,7 @@
 // kept on the SD card) → transcribed by Mistral Voxtral in parts of 40 min
 // at most → <export folder>/Audio/<YYYY-MM>/<stem>_Voxtral.md. Each step is
 // in the journal. Nothing is sent twice: audio.json remembers every file.
-import {
-  listDirNative,
-  pluginDir,
-  readStateJson,
-  readTextFileUtf8,
-  writeTextAtomic,
-} from './fs';
+import {listDirNative, pluginDir, readStateJson, writeTextAtomic} from './fs';
 import {overlayModule} from './overlayModule';
 import {USER_DIR, type Settings} from './settings';
 import {
@@ -48,7 +42,7 @@ import {base64ToBytes} from '../core/util/base64';
 import {MISTRAL_API} from '../core/mistral/http';
 import {askTopics, dataOf, saveAudioData, writeAudioMd} from './audioMd';
 
-export const AUDIO_GLOSSARY = `${USER_DIR}/audio-glossary.txt`;
+import {getUserText, USER_TEXTS} from './userTexts';
 export const SD_AUDIO = 'SuperIndex-Audio';
 const REQUEST_MS = 300_000; // 30 min of audio took 55 s; room for slow Wi-Fi
 const AAC_RATE = 16000; // measured: same transcript, 30 min → 7.4 MB
@@ -355,13 +349,13 @@ export const prepareGroup = async (
 
 // ---- Transcribe ----------------------------------------------------------------
 
-// The names sent to Voxtral: audio-glossary.txt, then the glossary's.
+// The names sent to Voxtral: the audio glossary, then the notes' one.
 export const audioTerms = async (s: Settings): Promise<string[]> => {
   if (!s.audioGlossary) {
     return [];
   }
   const g = await readGlossary();
-  const a = (await readTextFileUtf8(AUDIO_GLOSSARY).catch(() => null)) ?? '';
+  const a = await getUserText(USER_TEXTS.audioGlossary);
   return glossaryTerms(`${a}\n${g}`);
 };
 

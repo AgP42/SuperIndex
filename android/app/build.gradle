@@ -191,8 +191,8 @@ android {
         applicationId "com.superindex"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 79
-        versionName "1.5.2"
+        versionCode 80
+        versionName "1.5.3"
     }
     signingConfigs {
         debug {
