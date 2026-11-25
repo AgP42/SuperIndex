@@ -90,3 +90,15 @@ map speakers, `parseTopics` avec speakers).
   settings `glossary` est toujours migré une fois vers le fichier privé.
 - Tests : `src/native/__tests__/userTexts.test.ts` (migration, cache, import/
   export, listeners).
+
+## Revue avant fusion dans main (25 nov. 2026)
+
+Corrigé après une revue complète de 1.4.3 → 1.5.3, puis une relecture des corrections :
+
+- **Note privée** : une note liée à un enregistrement puis rendue privée n'est plus jamais lue pour les sujets (ni envoyée à Mistral) ; son nom ne va pas au journal.
+- **Noms des intervenants** : seuls les noms confirmés sont donnés à Mistral comme des faits. Les noms tapés sont oubliés après « Use these names » ou « Topics again ». Pendant « Topics again », les noms sont masqués et un second appui ne relance pas d'appel payant (« Asking Mistral… »).
+- **Enregistrement sans date dans le nom** : son début est la date du fichier moins sa durée (la date d'un fichier est celle de sa fin).
+- **Glossaire** : l'ancien glossaire des réglages n'est vidé que s'il a bien été écrit dans son fichier.
+- **Éditeurs des textes de référence** : enregistrer un texte n'efface plus ce qui est en cours de saisie dans un autre.
+- **Search** : après le 📁, une recherche (barre ou onglet Search) montre bien les résultats et non le navigateur ; un `.md`/`.txt` ouvert depuis les résultats garde ses mots surlignés et « Results » ; un dossier illisible l'indique au lieu de « Reading… » sans fin.
+- Les paquets `.snplg` ne sont plus suivis par git (ils restent exclus par `.gitignore`).

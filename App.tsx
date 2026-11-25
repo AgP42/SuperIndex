@@ -2983,11 +2983,22 @@ function UserTextEditor(props: {
   const [saved, setSaved] = useState('');
   const [msg, setMsg] = useState('');
   const {name} = props;
+  // what is on screen and what was last loaded, for the listener below
+  const shown = useRef<{text: string | null; saved: string}>({
+    text: null,
+    saved: '',
+  });
+  shown.current = {text, saved};
   useEffect(() => {
     let live = true;
-    const load = (): void => {
+    const load = (changed?: UserTextName): void => {
+      if (changed !== undefined && changed !== name) {
+        return; // another reference text was saved
+      }
       getUserText(name).then(t => {
-        if (live) {
+        // never wipe what the user is typing and has not saved (1.5.4)
+        const cur = shown.current;
+        if (live && (cur.text === null || cur.text === cur.saved)) {
           setText(t);
           setSaved(t);
         }

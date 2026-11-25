@@ -460,6 +460,7 @@ export default function Panel(): React.JSX.Element {
             badge,
           )}
           {seg('Search', isSearch, () => {
+            setBrowseTick(0); // the results, not the file browser (1.5.4)
             setPanelView({mode: 'search', compact: false});
           })}
         </View>
@@ -547,6 +548,7 @@ export default function Panel(): React.JSX.Element {
               setFocusable(true);
               setOpenedFromBar(true);
               setPanelView({compact: false});
+              setBrowseTick(0); // a search, not the file browser (1.5.4)
             }}
             onBrowse={() => {
               // no keyboard in the browser: the pen reaches the note again

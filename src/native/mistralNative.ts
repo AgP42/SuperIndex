@@ -199,8 +199,10 @@ export const readGlossary = async (): Promise<string> => {
   if (old.trim() === '') {
     return f;
   }
-  await setUserText(USER_TEXTS.handwrittenGlossary, old.trim());
-  await updateSettings({glossary: ''});
+  // the old field is emptied only once its text is safely in the file
+  if (await setUserText(USER_TEXTS.handwrittenGlossary, old.trim())) {
+    await updateSettings({glossary: ''});
+  }
   return old.trim();
 };
 

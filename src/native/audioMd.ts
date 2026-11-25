@@ -2,6 +2,7 @@
 // speaker and part, the topics Mistral found) kept in the plugin, so its .md
 // can be built again with any rules (headings, line breaks) and nothing is
 // sent twice. The search reads the same file (md, title, segments s/t).
+import {isExcluded} from '../core/export/exclude';
 import {pluginDir, readTextFileUtf8, writeTextAtomic} from './fs';
 import {type Settings} from './settings';
 import {
@@ -166,7 +167,13 @@ export const askTopics = async (
   // agenda, the speakers' real names)
   const link = await audioLink(stemOf(d.md));
   let noteCtx: string | undefined;
-  if (link !== null) {
+  if (link !== null && isExcluded(link.note, s.excluded)) {
+    // a private note: not read, and its name stays out of the log
+    await journal(
+      '  topics: the linked note is private, sent without it',
+      true,
+    ).catch(() => undefined);
+  } else if (link !== null) {
     noteCtx = (await notePageText(s, link.note, link.notePage)) ?? undefined;
     await journal(
       `  topics with the note ${noteName(link.note)} p. ${link.notePage + 1}${
@@ -177,7 +184,13 @@ export const askTopics = async (
       true,
     ).catch(() => undefined);
   }
-  const req = topicsRequest(trOf(d), prompt, noteCtx, d.speakers);
+  // only names the user confirmed are given as facts (1.5.4)
+  const req = topicsRequest(
+    trOf(d),
+    prompt,
+    noteCtx,
+    d.speakersOk === true ? d.speakers : undefined,
+  );
   const r = await sendChat(
     fetchJson,
     {

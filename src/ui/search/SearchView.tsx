@@ -218,7 +218,7 @@ function SearchViewInner(props: {
     mdP: number | null; // the page as its .md numbers it (the reader)
     doc: ReaderDoc;
     audio: boolean;
-    kind?: 'pdf' | 'epub' | 'file';
+    kind?: 'pdf' | 'epub' | 'file' | 'browsed'; // browsed: from 📁 (1.5.4)
   } | null>(null);
   // The file browser (📁): the folder shown now, null = closed. Kept while
   // reading, so the reader's "Files" goes back to it.
@@ -449,7 +449,7 @@ function SearchViewInner(props: {
       mdP: null,
       doc,
       audio: false,
-      kind: 'file',
+      kind: 'browsed',
     });
   };
 
@@ -672,8 +672,8 @@ function SearchViewInner(props: {
         }
         anchor={r.kind === 'epub' ? `Chapter ${(r.mdP ?? 0) + 1}` : undefined}
         atTime={r.audio ? r.mdP ?? 0 : undefined}
-        q={active && r.kind !== 'file' ? q : null}
-        backLabel={r.kind === 'file' ? 'Files' : 'Results'}
+        q={active && r.kind !== 'browsed' ? q : null}
+        backLabel={r.kind === 'browsed' ? 'Files' : 'Results'}
         onBack={() => {
           setReading(null);
           setTyped(query);
@@ -826,7 +826,9 @@ function SearchViewInner(props: {
         <FileBrowser
           cur={browsing}
           onNavigate={setBrowsing}
-          onPick={openFile}
+          onPick={f => {
+            openFile(f).catch(() => undefined); // unreadable: stays in the browser
+          }}
           onClose={() => setBrowsing(null)}
         />
       ) : active ? (
