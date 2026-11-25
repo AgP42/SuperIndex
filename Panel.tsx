@@ -115,6 +115,7 @@ export default function Panel(): React.JSX.Element {
   const [view, setView] = useState<PanelView>(panelView());
   const [query, setQuery] = useState('');
   const [count, setCount] = useState<number | null>(null);
+  const [browseTick, setBrowseTick] = useState(0); // 📁 in the bar: open the browser
   const [openedFromBar, setOpenedFromBar] = useState(false);
   const [size, setSize] = useState<{w: number; h: number}>(defaultSearchSize);
   // 1.3: the full window can fill the screen (⛶), e.g. to read a transcript
@@ -459,6 +460,7 @@ export default function Panel(): React.JSX.Element {
             badge,
           )}
           {seg('Search', isSearch, () => {
+            setBrowseTick(0); // the results, not the file browser (1.5.4)
             setPanelView({mode: 'search', compact: false});
           })}
         </View>
@@ -546,6 +548,13 @@ export default function Panel(): React.JSX.Element {
               setFocusable(true);
               setOpenedFromBar(true);
               setPanelView({compact: false});
+              setBrowseTick(0); // a search, not the file browser (1.5.4)
+            }}
+            onBrowse={() => {
+              // no keyboard in the browser: the pen reaches the note again
+              setFocusable(false);
+              setPanelView({compact: false});
+              setBrowseTick(t => t + 1);
             }}
             onClose={closePanel}
           />
@@ -561,6 +570,7 @@ export default function Panel(): React.JSX.Element {
                 onJump={toBar}
                 onFocusField={setFocusable}
                 autoFocus={openedFromBar}
+                browseTick={browseTick}
               />
             ) : running ? (
               <View style={{padding: z.pad}}>

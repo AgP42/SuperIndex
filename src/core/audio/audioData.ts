@@ -26,6 +26,10 @@ export type AudioData = {
   };
   topics?: Topic[];
   overview?: string;
+  // 1.5: the speakers' real names (from the linked note), key "speaker_1";
+  // speakersOk: the user confirmed them (shown in the .md as they are)
+  speakers?: Record<string, string>;
+  speakersOk?: boolean;
 };
 
 // A recording transcribed before 1.3: its header and its speakers taken

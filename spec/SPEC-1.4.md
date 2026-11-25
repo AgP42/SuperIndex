@@ -80,3 +80,10 @@ Vérifiés en réintroduisant deux anciens bugs : les tests échouent.
 ## 1.4.2 — dossier de sauvegarde caché
 
 - Le nom du dossier de sauvegarde (carte SD, kDrive) peut commencer par un point : `.Supernote-Backup` est caché dans l'explorateur de la tablette, ses notes ne sont plus ouvertes par erreur.
+
+## 1.4.3 — navigateur de fichiers dans la recherche
+
+- La fenêtre Search a un bouton 📁 (dans la barre, et à côté du champ dans la fenêtre pleine) : un petit navigateur de fichiers en lecture seule, sur le modèle du sélecteur de dossiers des réglages. Racines en chips : stockage interne, carte SD et clés USB (les volumes détectés). Rien n'est créé ni modifié ; seuls les noms de fichiers sont lus.
+- Il liste les dossiers et les fichiers `.md` / `.txt` — les seuls que la tablette ne peut pas ouvrir. Toucher un fichier l'ouvre dans le lecteur, en entier, depuis sa première page, sans mots surlignés. « Files » revient au navigateur (là où on était), « Results » aux résultats ; le bouton « Open p. N » n'apparaît pas (pas de note derrière un fichier).
+- Les chemins exclus ne sont pas filtrés ici : ouvrir un fichier est un choix de l'utilisateur, comme dans l'explorateur de la tablette. Le plugin ne lit jamais leur contenu en arrière-plan (règle 2 inchangée : jamais lu/envoyé/exporté par l'export automatique).
+- `fileDocKind()` (`src/core/docs/docs.ts`) est désormais la seule définition des extensions lisibles (.md, .txt) : utilisée par le lecteur (`loadReaderDoc`), la recherche de noms et le navigateur.

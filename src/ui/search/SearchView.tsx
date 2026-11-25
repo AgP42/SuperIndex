@@ -34,13 +34,18 @@ import {
 } from '../../native/settings';
 import {loadReaderDoc, type ReaderDoc} from '../../native/reader';
 import {MdReader} from '../reader/MdReader';
+import {FileBrowser} from './FileBrowser';
 import {clock} from '../../core/audio/voxtral';
 import {isExcluded} from '../../core/export/exclude';
 import {log} from '../../core/util/log';
 import {isPdfName, stripDocExt} from '../../core/util/docPath';
+import {fileDocKind} from '../../core/docs/docs';
 
 export const GRAMMAR =
   'word · "phrase" · =whole · a|b · !not · n:note · f:folder';
+
+// Where the file browser starts (its volumes are offered as chips).
+const BROWSE_START = '/storage/emulated/0';
 
 const baseName = (p: string): string => p.slice(p.lastIndexOf('/') + 1);
 const dirRel = (p: string): string => {
@@ -73,6 +78,7 @@ export function SearchBar(props: {
   count: number | null;
   dragHandlers: object;
   onOpen: () => void;
+  onBrowse: () => void;
   onClose: () => void;
 }): React.JSX.Element {
   const z = useSizes();
@@ -108,6 +114,17 @@ export function SearchBar(props: {
         {props.count !== null && props.query !== '' && (
           <Text style={{fontSize: z.small, color: C.dim}}>{props.count}</Text>
         )}
+      </TouchableOpacity>
+      <TouchableOpacity
+        onPress={props.onBrowse}
+        accessibilityLabel="Browse files"
+        style={{
+          width: 44,
+          height: 48,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}>
+        <Text style={{fontSize: z.font + 2, color: C.fg}}>{'📁'}</Text>
       </TouchableOpacity>
       <TouchableOpacity
         onPress={props.onClose}
@@ -166,6 +183,7 @@ export const SearchView = React.memo(
     a.onJump === b.onJump &&
     a.onFocusField === b.onFocusField &&
     a.autoFocus === b.autoFocus &&
+    a.browseTick === b.browseTick &&
     // the settings and the history, not the window's place
     workKey(a.s) === workKey(b.s) &&
     a.s.searchHistory.join('\n') === b.s.searchHistory.join('\n'),
@@ -179,6 +197,7 @@ function SearchViewInner(props: {
   onJump: () => void; // a row was opened: fold to the bar
   onFocusField: (on: boolean) => void; // the keyboard needs a focusable window
   autoFocus: boolean;
+  browseTick: number; // > 0: the bar's 📁 was tapped, open the file browser
 }): React.JSX.Element {
   const z = useSizes();
   const {s, query, setQuery} = props;
@@ -199,8 +218,17 @@ function SearchViewInner(props: {
     mdP: number | null; // the page as its .md numbers it (the reader)
     doc: ReaderDoc;
     audio: boolean;
-    kind?: 'pdf' | 'epub' | 'file';
+    kind?: 'pdf' | 'epub' | 'file' | 'browsed'; // browsed: from 📁 (1.5.4)
   } | null>(null);
+  // The file browser (📁): the folder shown now, null = closed. Kept while
+  // reading, so the reader's "Files" goes back to it.
+  const [browsing, setBrowsing] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (props.browseTick > 0) {
+      setBrowsing(b => b ?? BROWSE_START);
+    }
+  }, [props.browseTick]);
 
   useEffect(() => {
     let live = true;
@@ -406,6 +434,25 @@ function SearchViewInner(props: {
     setReading({path, key, p, mdP, doc, audio, kind});
   };
 
+  // A file picked in the browser: the reader from its first page, no words
+  // marked. The window stays full; the browser stays open underneath, the
+  // reader's "Files" goes back to it.
+  const openFile = async (path: string): Promise<void> => {
+    props.onFocusField(false);
+    input.current?.blur();
+    holdTyping();
+    const doc = await loadReaderDoc(s, path);
+    setReading({
+      path,
+      key: '',
+      p: null,
+      mdP: null,
+      doc,
+      audio: false,
+      kind: 'browsed',
+    });
+  };
+
   const runDeep = async (): Promise<void> => {
     if (progress !== null || !isActive(parseQuery(query))) {
       return;
@@ -471,7 +518,7 @@ function SearchViewInner(props: {
             onPress={() =>
               n.dir
                 ? setQuery(`f:"${relPath(n.path)}"`)
-                : /\.(md|txt)$/i.test(n.path)
+                : fileDocKind(n.path) !== null
                 ? read(n.path, '', null, false, 'file') // 1.2: the tablet cannot open them
                 : open(n.path, null, null)
             }
@@ -499,7 +546,7 @@ function SearchViewInner(props: {
                   ? ' · folder'
                   : isPdfName(n.path)
                   ? ' · document'
-                  : /\.(md|txt)$/i.test(n.path)
+                  : fileDocKind(n.path) !== null
                   ? ' · text, opens in the reader'
                   : ''}
                 {isExcluded(n.path, s.excluded) ? ' · excluded' : ''}
@@ -625,8 +672,8 @@ function SearchViewInner(props: {
         }
         anchor={r.kind === 'epub' ? `Chapter ${(r.mdP ?? 0) + 1}` : undefined}
         atTime={r.audio ? r.mdP ?? 0 : undefined}
-        q={active ? q : null}
-        backLabel="Results"
+        q={active && r.kind !== 'browsed' ? q : null}
+        backLabel={r.kind === 'browsed' ? 'Files' : 'Results'}
         onBack={() => {
           setReading(null);
           setTyped(query);
@@ -680,6 +727,17 @@ function SearchViewInner(props: {
               paddingVertical: 4,
             }}
           />
+          <TouchableOpacity
+            onPress={() => setBrowsing(b => b ?? BROWSE_START)}
+            accessibilityLabel="Browse files"
+            style={{
+              width: z.touch,
+              height: z.touch,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}>
+            <Text style={{fontSize: z.font + 2, color: C.fg}}>{'📁'}</Text>
+          </TouchableOpacity>
           {query !== '' && (
             <TouchableOpacity
               onPress={() => setQuery('')}
@@ -764,7 +822,16 @@ function SearchViewInner(props: {
         </View>
       )}
 
-      {active ? (
+      {browsing !== null ? (
+        <FileBrowser
+          cur={browsing}
+          onNavigate={setBrowsing}
+          onPick={f => {
+            openFile(f).catch(() => undefined); // unreadable: stays in the browser
+          }}
+          onClose={() => setBrowsing(null)}
+        />
+      ) : active ? (
         <FlatList
           style={{flex: 1, borderTopWidth: 1, borderColor: C.line}}
           data={rows}
