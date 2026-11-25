@@ -3,7 +3,7 @@
 // can be built again with any rules (headings, line breaks) and nothing is
 // sent twice. The search reads the same file (md, title, segments s/t).
 import {pluginDir, readTextFileUtf8, writeTextAtomic} from './fs';
-import {USER_DIR, type Settings} from './settings';
+import {type Settings} from './settings';
 import {
   ensureInternetPermission,
   getApiKey,
@@ -26,7 +26,8 @@ import {
 } from '../core/audio/voxtral';
 import type {FetchFn} from '../core/mistral/types';
 
-export const AUDIO_PROMPT = `${USER_DIR}/audio-prompt.md`;
+// 1.5.3: the audio prompt lives in the plugin's private dir (userTexts.ts).
+import {getUserText, USER_TEXTS} from './userTexts';
 
 export const audioTextDir = async (): Promise<string | null> => {
   const d = await pluginDir();
@@ -160,7 +161,7 @@ export const askTopics = async (
   if (!(await ensureInternetPermission())) {
     throw new Error('internet access refused');
   }
-  const prompt = (await readTextFileUtf8(AUDIO_PROMPT).catch(() => null)) ?? '';
+  const prompt = await getUserText(USER_TEXTS.audioPrompt);
   // 1.5: the linked note's stamped page as context (title, participants,
   // agenda, the speakers' real names)
   const link = await audioLink(stemOf(d.md));

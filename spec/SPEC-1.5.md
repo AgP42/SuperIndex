@@ -65,3 +65,28 @@ la note — sans noyer la requête.
 `src/core/links.test.ts` (stamps iso/fr, fenêtre 15 min, meilleur stamp par
 note, page de .md, clip) ; `voxtral.test.ts` complété (note dans le prompt,
 map speakers, `parseTopics` avec speakers).
+
+## 1.5.3 — textes de référence en mémoire, fichiers MyStyle = import/export
+
+- Les glossaires et prompts ne sont PLUS relus à chaque requête : le fichier de
+  **référence** vit dans le dossier **privé** du plugin (`pluginDir`, comme
+  `settings.json`, invisible en USB), chargé **une fois en mémoire** à l'init
+  (`loadUserTexts()` dans `index.js` ; `src/native/userTexts.ts`). Un export
+  tourne donc toujours avec une seule version du glossaire/prompt.
+- Noms harmonisés par type de transcript : `handwritten-glossary.txt`,
+  `handwritten-prompt.md`, `audio-glossary.txt`, `audio-prompt.md`.
+  Formats selon l'usage : glossaire = `.txt` (un terme par ligne ; du Markdown
+  partirait comme termes), prompt = `.md` (texte structuré, lu nativement par
+  le modèle).
+- Les fichiers de même nom dans `MyStyle/Plugins/SuperIndex/` sont les copies
+  **PC**, déplacées uniquement par les boutons explicites de l'éditeur :
+  « Export to MyStyle » (privé → MyStyle) et « Import from MyStyle » (MyStyle →
+  privé, avec « same » / « imported » / « missing »). Plus de merge au Save :
+  la référence ne change que par Save (dans le plugin) ou Import (depuis le PC).
+- Migration one-shot au premier lancement : si le fichier privé manque, la
+  copie MyStyle d'avant 1.5.3 (`glossary.txt`, `prompt.md`, …) est importée.
+- `readGlossary()` / `readPromptFiles()` / `audioTerms()` / `askTopics` lisent
+  le cache (repli: lecture disque si l'init n'a pas tourné). L'ancien champ
+  settings `glossary` est toujours migré une fois vers le fichier privé.
+- Tests : `src/native/__tests__/userTexts.test.ts` (migration, cache, import/
+  export, listeners).
