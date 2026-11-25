@@ -64,7 +64,22 @@ export const findNoteCandidates = async (
       continue; // never read a private note, not even its stored text listing
     }
     const lt = await readLocalText(p);
-    const pages = Object.values(lt.pages).map(x => ({p: x.p, text: x.text}));
+    let pages = Object.values(lt.pages).map(x => ({p: x.p, text: x.text}));
+    if (pages.length === 0) {
+      // never read on the tablet: fall back to its transcript .md, cut at
+      // its "## Page N" headings
+      const md = await readTextFileUtf8(transcriptFile(s, p)).catch(() => null);
+      if (md !== null) {
+        pages = [...md.matchAll(/^## Page (\d+)\b/gm)].map(m => {
+          const rest = md.slice((m.index ?? 0) + m[0].length);
+          const next = /^## /m.exec(rest);
+          return {
+            p: Number(m[1]) - 1,
+            text: next !== null ? rest.slice(0, next.index) : rest,
+          };
+        });
+      }
+    }
     if (pages.length > 0) {
       withText++;
       notes.push({path: p, pages});
