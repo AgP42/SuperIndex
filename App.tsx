@@ -2,6 +2,8 @@
  * SuperIndex full-screen view: the settings, set once. Opened from the
  * floating window's ⚙ button (showPluginView).
  */
+import {refreshPackage} from './src/native/changePackage';
+import {writeCheckBat, writePcGuides} from './src/native/exportIndex';
 import React, {useEffect, useRef, useState} from 'react';
 import {
   Dimensions,
@@ -20,7 +22,6 @@ import {
 } from './src/ui/theme';
 import {T, dp} from './src/ui/dimens';
 import type {KeyView} from './src/core/mistral/keyRing';
-import {exportNewAndModified} from './src/native/autoExport';
 import {
   Btn,
   Check,
@@ -42,6 +43,9 @@ import {
   AUDIO_FORMATS,
   NOTE_ROOTS,
   folderName,
+  USER_DIR,
+  pcFolderOf,
+  pcRootOf,
 } from './src/native/settings';
 import {listDirNative, listStorageVolumesNative} from './src/native/fs';
 import {overlayModule} from './src/native/overlayModule';
@@ -54,7 +58,6 @@ import {
   type CleanupFile,
 } from './src/native/folderTools';
 import {
-  getApiKey,
   listKeys,
   pickKeySlot,
   removeKeySlot,
@@ -160,28 +163,37 @@ const shortDir = (p: string): string =>
 export default function App(): React.JSX.Element {
   const [s, setS] = useState<Settings>(DEFAULTS);
   const [picking, setPicking] = useState<null | 'dest' | 'audio'>(null);
-  // Every opening starts on the diagram (a folder picker keeps the page).
-  const [visit, setVisit] = useState(0);
-  const opened = useRef(false);
-  if (!opened.current) {
-    opened.current = true;
-    lastPage = 'home';
-  }
-  // The panel's ⚙ while this view stays mounted: back to the diagram.
+  // 1.8: the panel's ⚙ while this view stays mounted: the settings as they
+  // were (the category, a copy running and its Stop), a folder picker closed
   useEffect(
     () =>
       subscribeViewRequest(() => {
         takeViewRequest();
         setPicking(null);
-        lastPage = 'home';
-        setVisit(v => v + 1);
       }),
     [],
   );
+  // 1.7.1: the waiting change package follows the PC settings, whatever
+  // changed them (saved here, a backup imported, a reset)
+  const pcKey = `${s.pcRoot}|${s.pcFolder}`;
+  const pcSeen = useRef<string | null>(null);
+  const loaded = useRef(false); // the defaults are not the user's settings
+  useEffect(() => {
+    if (!loaded.current) {
+      return;
+    }
+    if (pcSeen.current !== null && pcSeen.current !== pcKey) {
+      refreshPcPackage(s).catch(() => undefined);
+    }
+    pcSeen.current = pcKey;
+  }, [pcKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     takeViewRequest();
     const load = (): void => {
-      readSettings().then(setS);
+      readSettings().then(v => {
+        loaded.current = true;
+        setS(v);
+      });
     };
     load();
     return subscribeSettings(load);
@@ -189,7 +201,16 @@ export default function App(): React.JSX.Element {
   return (
     <ScaleContext.Provider value={makeSizes(s.textScale)}>
       <View style={{flex: 1, backgroundColor: C.bg}}>
-        {picking !== null ? (
+        {/* 1.8: the settings stay mounted under a folder picker (a copy
+            running keeps its Stop) */}
+        <View style={{flex: 1, display: picking === null ? 'flex' : 'none'}}>
+          <SettingsScreen
+            s={s}
+            onPickFolder={() => setPicking('dest')}
+            onPickAudio={() => setPicking('audio')}
+          />
+        </View>
+        {picking !== null && (
           <FolderPicker
             title={
               picking === 'dest'
@@ -206,13 +227,6 @@ export default function App(): React.JSX.Element {
               setPicking(null);
             }}
             onCancel={() => setPicking(null)}
-          />
-        ) : (
-          <SettingsScreen
-            key={visit}
-            s={s}
-            onPickFolder={() => setPicking('dest')}
-            onPickAudio={() => setPicking('audio')}
           />
         )}
       </View>
@@ -252,12 +266,12 @@ function Header(props: {
 // what every branch shares. A box with › opens its page; "automatic" boxes
 // have nothing to set.
 type Page =
-  | 'home'
   | 'sources'
   | 'images'
   | 'transcript'
   | 'build'
   | 'export'
+  | 'pc'
   | 'backup'
   | 'shared'
   | 'audio-sources'
@@ -265,8 +279,26 @@ type Page =
   | 'audio-transcript'
   | 'audio-build';
 
+// 1.8: the settings in six categories (a rail on the left, as the tablet's
+// own settings); each shows its pages one under the other.
+type Cat = 'notes' | 'recordings' | 'layout' | 'backups' | 'pc' | 'accounts';
+const CATS: Array<{k: Cat; label: string; pages: Page[]}> = [
+  {k: 'notes', label: 'Notes', pages: ['sources', 'images', 'transcript']},
+  {
+    k: 'recordings',
+    label: 'Recordings',
+    pages: ['audio-sources', 'audio-prepare', 'audio-transcript'],
+  },
+  {k: 'layout', label: 'Page layout (.md)', pages: ['build', 'audio-build']},
+  {k: 'backups', label: 'Export & backups', pages: ['export', 'backup']},
+  {k: 'pc', label: 'PC Pro & Copilot', pages: ['pc']},
+  {k: 'accounts', label: 'Accounts', pages: ['shared']},
+];
+const catOf = (p: Page): Cat =>
+  CATS.find(c => c.pages.includes(p))?.k ?? 'notes';
+
 // The page shown, kept while a folder picker covers the screen.
-let lastPage: Page = 'home';
+let lastCat: Cat = 'notes';
 
 function SettingsScreen(props: {
   s: Settings;
@@ -278,10 +310,46 @@ function SettingsScreen(props: {
   const set = (patch: Partial<Settings>): void => {
     updateSettings(patch);
   };
-  const [page, setPageState] = useState<Page>(lastPage);
+  const [cat, setCat] = useState<Cat>(lastCat);
+  // 1.8: a category opened stays mounted (hidden) while another is shown:
+  // a copy running there keeps its Stop, each keeps its scroll
+  const [opened, setOpened] = useState<Cat[]>([lastCat]);
   const go = (p: Page): void => {
-    lastPage = p;
-    setPageState(p);
+    const c = catOf(p);
+    lastCat = c;
+    setCat(c);
+    setOpened(o => (o.includes(c) ? o : [...o, c]));
+  };
+  // the rail's marks: what is set up (✓) or missing (⚠)
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [kdOk, setKdOk] = useState<boolean | null>(null);
+  useEffect(() => {
+    const look = (): void => {
+      listKeys()
+        .then(r => setHasKey(r !== null && r.slots.some(Boolean)))
+        .catch(() => undefined);
+    };
+    look();
+    return subscribeKeys(look);
+  }, []);
+  // kDrive ticked but not connected: the rail warns (each category change)
+  useEffect(() => {
+    getKDriveAuth()
+      .then(a => setKdOk(a !== null))
+      .catch(() => undefined);
+  }, [cat]);
+  const mark: Record<Cat, string> = {
+    notes: '✓',
+    recordings: s.audioUsb || s.audioFolders.length > 0 ? '✓' : '',
+    layout: '✓', // nothing to set: the defaults work as they are
+    backups:
+      s.autoKDrive && kdOk === false
+        ? '⚠'
+        : s.autoCacheBackup || s.autoSdCopy || s.autoKDrive
+        ? '✓'
+        : '',
+    pc: s.pcFolder !== '' ? '✓' : '',
+    accounts: hasKey === false ? '⚠' : hasKey ? '✓' : '',
   };
   const hint = {
     fontSize: z.small,
@@ -289,24 +357,21 @@ function SettingsScreen(props: {
     lineHeight: z.font + 4,
     marginTop: 4,
   };
-  if (page === 'home') {
-    return <FlowHome s={s} go={go} />;
-  }
-  const titles: Record<Page, [string, string]> = {
-    home: ['', ''],
-    sources: ['NOTES', 'Which notes'],
-    images: ['.NOTE · HANDWRITTEN', 'Page images of the notes'],
-    transcript: ['.NOTE · HANDWRITTEN', 'Transcript of the notes'],
-    build: ['.NOTE · HANDWRITTEN', 'Build the .md of the notes'],
-    export: ['COMMON OUTPUT', 'Export folder'],
-    backup: ['COMMON OUTPUT', 'Backups'],
-    shared: ['SHARED', 'Account, tools & display'],
-    'audio-sources': ['AUDIO', 'Which recordings'],
-    'audio-prepare': ['AUDIO', 'Prepare the recordings'],
-    'audio-transcript': ['AUDIO', 'Transcript of the recordings'],
-    'audio-build': ['AUDIO', 'Build the .md of the recordings'],
+  const titles: Record<Page, string> = {
+    sources: 'Which notes',
+    images: 'Page images of the notes',
+    transcript: 'Transcript of the notes',
+    build: 'Build the .md of the notes',
+    export: 'Export folder',
+    pc: 'PC Pro & Copilot',
+    backup: 'Backups',
+    shared: 'Account, tools & display',
+    'audio-sources': 'Which recordings',
+    'audio-prepare': 'Prepare the recordings',
+    'audio-transcript': 'Transcript of the recordings',
+    'audio-build': 'Build the .md of the recordings',
   };
-  const body = ((): React.ReactNode => {
+  const pageBody = (page: Page): React.ReactNode => {
     switch (page) {
       case 'sources':
         return (
@@ -339,7 +404,7 @@ function SettingsScreen(props: {
           <>
             <MistralSection s={s} set={set} part="transcript" />
             <View style={{paddingHorizontal: dp(24)}}>
-              <Btn label="Mistral account ›" onPress={() => go('shared')} />
+              <Btn label="Accounts ›" onPress={() => go('shared')} />
             </View>
           </>
         );
@@ -361,14 +426,21 @@ function SettingsScreen(props: {
               <Text style={{...hint, fontFamily: 'monospace'}}>
                 {`${s.folder.slice(
                   s.folder.lastIndexOf('/') + 1,
-                )}/\n  EXPORT_INDEX.md · README_COPILOT.md\n  EXPORT_FULL/Notes/…  (Audio/ inside)\n  EXPORT_FULL/Documents/…\n  EXPORT_CHANGES/<date>/`}
+                )}/\n  EXPORT_FULL/  EXPORT_INDEX.md · README_COPILOT.md\n    Notes/…  (Audio/: recordings with no note)\n    Documents/…\n  EXPORT_CHANGES/  CHANGES.md · APPLY_CHANGES.bat`}
               </Text>
               <Text style={hint}>
                 One folder per note or document, mirroring the tablet
-                (EXPORT_FULL/Notes/Pro/Réunion/…). The index and the README for
-                Copilot are rewritten at every export.
+                (Notes/Pro/Meeting/…). A recording linked to a note sits in that
+                note's folder. The index and the README for Copilot are
+                rewritten at every export.
               </Text>
             </Section>
+            <CopilotAndCleanup folder={s.folder} part="cleanup" />
+          </>
+        );
+      case 'pc':
+        return (
+          <>
             <Section title="Change package">
               <Check
                 label="Write a change package after every export"
@@ -376,11 +448,49 @@ function SettingsScreen(props: {
                 onPress={() => set({changes: !s.changes})}
               />
               <Text style={hint}>
-                After each export, a dated folder in EXPORT_CHANGES/ with only
-                the files that changed. Copy it over your PC's copy, then delete
-                it. Never backed up.
+                EXPORT_CHANGES/ gathers what changed since you last took it to
+                the PC: the files, CHANGES.md and APPLY_CHANGES.bat. On the PC,
+                run the .bat; then delete or empty EXPORT_CHANGES on the tablet.
+                Never backed up.
               </Text>
             </Section>
+            <Section title="PC copy (APPLY_CHANGES.bat)">
+              <TextSetting
+                label="Folder copied to the PC (inside EXPORT_FULL)"
+                value={s.pcRoot}
+                placeholder="Notes/Pro (empty: all of EXPORT_FULL)"
+                hint="Only this folder goes to the PC; its README and index speak of it alone."
+                onSave={async v => {
+                  const r = pcRootOf(v);
+                  if (r === '' && !/^\s*(EXPORT_FULL)?[\\/\s]*$/.test(v)) {
+                    return 'Not a folder: use a path like Notes/Pro.';
+                  }
+                  set({pcRoot: r});
+                  const there = await overlayModule()
+                    ?.fileExists?.(`${s.folder}/EXPORT_FULL/${r}`)
+                    .catch(() => null);
+                  return r !== '' && there?.isDir !== true
+                    ? `Saved, but EXPORT_FULL/${r} does not exist yet (the case matters).`
+                    : 'Saved, and written in the waiting .bat.';
+                }}
+              />
+              <TextSetting
+                label="Its place on the PC"
+                value={s.pcFolder}
+                file={`${USER_DIR}/pc-folder.txt`}
+                placeholder={'C:\\Users\\…\\OneDrive\\Notes'}
+                hint="The Windows folder the .bat updates. Nothing is ever deleted outside it. Paste it, or put it in MyStyle/Plugins/SuperIndex/pc-folder.txt from the PC and tap From file."
+                onSave={async v => {
+                  const p = pcFolderOf(v);
+                  if (p === '' && v.trim() !== '') {
+                    return 'Not a whole Windows path: like C:\\Users\\you\\OneDrive\\Notes.';
+                  }
+                  set({pcFolder: p});
+                  return 'Saved, and written in the waiting .bat.';
+                }}
+              />
+            </Section>
+            <CopilotAndCleanup folder={s.folder} part="readme" />
           </>
         );
       case 'backup':
@@ -406,7 +516,7 @@ function SettingsScreen(props: {
             <SdCopySection s={s} set={set} />
             <CleanSection kind="sd" />
             <PartRule label="KDRIVE" />
-            <KDriveSection s={s} set={set} />
+            <KDriveSection s={s} set={set} part="copy" />
             <CleanSection kind="kdrive" />
             <PartRule label="FOLDERS TO BACK UP (SD CARD AND KDRIVE)" />
             <Section title="Choose folders to backup">
@@ -495,9 +605,9 @@ function SettingsScreen(props: {
         return (
           <Section title="Prepare">
             <Text style={hint}>
-              Done in the window's Export tab → Recordings, mic plugged in:
-              tick, then Prepare. The parts of one meeting are joined; a .wav
-              becomes a small .aac (30 min ≈ 7 MB).
+              Done first by "Do all", mic plugged in (it can be unplugged right
+              after). The parts of one meeting are joined; a .wav becomes a
+              small .aac (30 min ≈ 7 MB).
             </Text>
             <Label>Keep on the SD card</Label>
             <Choice
@@ -551,7 +661,7 @@ function SettingsScreen(props: {
                 </View>
               )}
               <Text style={hint}>
-                Small: about 0.12 $ per 30 minutes; the most faithful in our
+                Small: about 0.10 € per 30 minutes; the most faithful in our
                 tests. Mini: a little cheaper.
               </Text>
               <Label>Language</Label>
@@ -584,20 +694,14 @@ function SettingsScreen(props: {
                     <UserTextEditor
                       name={USER_TEXTS.audioGlossary}
                       placeholder="names of people, places, products said aloud, one per line"
-                      hint="Reference: handwritten in the plugin, cached; the MyStyle copy (audio-glossary.txt) is moved by Export/Import. The notes' glossary is sent too."
+                      hint="Reference: handwritten in the plugin, cached; the MyStyle copy (audio-glossary.txt) is moved by Export/Import. One term per line (names, places, products, acronyms as they are said). Empty: the notes' glossary is used."
                     />
                   </>
                 )}
-                <Check
-                  label="Transcribe with Do all"
-                  hint="the recordings prepared; or from the Export tab → Recordings"
-                  on={s.audioInExport}
-                  onPress={() => set({audioInExport: !s.audioInExport})}
-                />
               </View>
             </Section>
             <View style={{paddingHorizontal: dp(24)}}>
-              <Btn label="Mistral account ›" onPress={() => go('shared')} />
+              <Btn label="Accounts ›" onPress={() => go('shared')} />
             </View>
           </>
         );
@@ -612,6 +716,7 @@ function SettingsScreen(props: {
         return (
           <>
             <MistralSection s={s} set={set} part="key" />
+            <KDriveSection s={s} set={set} part="login" />
             <Section title="Text size">
               <Choice
                 options={SCALE_STEPS.map(
@@ -621,71 +726,72 @@ function SettingsScreen(props: {
                 onChange={v => set({textScale: v})}
               />
             </Section>
-            <CopilotAndCleanup folder={s.folder} />
           </>
         );
     }
-  })();
-  const [kicker, title] = titles[page];
+  };
   return (
     <>
-      <View
-        style={{
-          minHeight: T.header,
-          flexDirection: 'row',
-          alignItems: 'center',
-          borderBottomWidth: 2,
-          borderBottomColor: C.line,
-          paddingHorizontal: dp(18),
-          gap: 12,
-        }}>
-        <TouchableOpacity
-          style={{height: T.tap, justifyContent: 'center', paddingRight: 8}}
-          onPress={() => go('home')}
-          accessibilityLabel="Back to the settings">
-          <Text style={{fontSize: T.fsBody, fontWeight: '700', color: C.fg}}>
-            ‹ Settings
-          </Text>
-        </TouchableOpacity>
-        <View style={{flex: 1}}>
-          <Text
-            style={{
-              fontSize: z.small,
-              fontWeight: '700',
-              letterSpacing: 1.2,
-              color: C.dim,
-            }}>
-            {kicker}
-          </Text>
-          <Text
-            style={{fontSize: T.fsTitle, fontWeight: '700', color: C.fg}}
-            numberOfLines={1}>
-            {title}
-          </Text>
-        </View>
-        <TouchableOpacity
+      <NativeHeader
+        title="SuperIndex Settings"
+        onClose={closeView}
+        right="Window ›"
+        onRight={toWindow}
+      />
+      <View style={{flex: 1, flexDirection: 'row'}}>
+        <ScrollView
           style={{
-            height: T.tap,
-            justifyContent: 'center',
-            paddingHorizontal: 8,
+            width: dp(300),
+            flexGrow: 0,
+            borderRightWidth: T.hair,
+            borderRightColor: C.line,
           }}
-          onPress={toWindow}
-          accessibilityLabel="Back to the floating window">
-          <Text style={{fontSize: T.fsBody, fontWeight: '700', color: C.fg}}>
-            Window ›
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={{height: T.tap, justifyContent: 'center', paddingLeft: 8}}
-          onPress={closeView}
-          accessibilityLabel="Close">
-          <Text style={{fontSize: T.fsBody, color: C.fg}}>✕</Text>
-        </TouchableOpacity>
+          contentContainerStyle={{paddingTop: dp(10)}}
+          keyboardShouldPersistTaps="handled">
+          {CATS.map(c => (
+            <TouchableOpacity
+              key={c.k}
+              onPress={() => go(c.pages[0])}
+              accessibilityLabel={c.label}
+              style={{
+                minHeight: dp(64),
+                marginHorizontal: dp(8),
+                marginBottom: dp(4),
+                paddingHorizontal: dp(12),
+                borderWidth: dp(2),
+                borderColor: cat === c.k ? C.line : 'transparent',
+                flexDirection: 'row',
+                alignItems: 'center',
+              }}>
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: z.font,
+                  fontWeight: cat === c.k ? '700' : '400',
+                  color: C.fg,
+                }}>
+                {c.label}
+              </Text>
+              <Text style={{fontSize: z.font, color: C.fg}}>{mark[c.k]}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+        {CATS.filter(c => opened.includes(c.k)).map(c => (
+          <ScrollView
+            key={c.k}
+            style={{flex: 1, display: c.k === cat ? 'flex' : 'none'}}
+            keyboardShouldPersistTaps="handled">
+            {s.review === true && <ReviewBanner />}
+            {c.pages.map((p, i) => (
+              <View key={p}>
+                {i > 0 && <PartRule label={titles[p].toUpperCase()} />}
+                {pageBody(p)}
+              </View>
+            ))}
+            <View style={{height: 40}} />
+          </ScrollView>
+        ))}
       </View>
-      <ScrollView style={{flex: 1}} keyboardShouldPersistTaps="handled">
-        {body}
-        <View style={{height: 40}} />
-      </ScrollView>
     </>
   );
 }
@@ -747,402 +853,129 @@ function BackupFolderName(props: {
   );
 }
 
-// ---- The home: the flow ------------------------------------------------------
-
-type BoxKind = 'open' | 'auto' | 'type' | 'head' | 'none' | 'line';
-type Cell = {
-  kind: BoxKind;
-  title?: string;
-  sub?: string;
-  go?: Page;
-  span?: number; // columns taken (of 2)
+// 1.7.1: the waiting change package follows the PC settings at once.
+const refreshPcPackage = async (s: Settings): Promise<void> => {
+  await refreshPackage(s).catch(() => undefined);
+  await writePcGuides(s).catch(() => undefined);
+  await writeCheckBat(s).catch(() => undefined);
 };
 
-function FlowHome(props: {
-  s: Settings;
-  go: (p: Page) => void;
+// 1.7: a text setting, saved by its button.
+function TextSetting(props: {
+  label: string;
+  value: string;
+  placeholder: string;
+  hint: string;
+  onSave: (v: string) => string | Promise<string>; // the message shown
+  // 1.8.1: the value can also be read from this file (put there from the PC,
+  // over USB), its first line
+  file?: string;
 }): React.JSX.Element {
   const z = useSizes();
-  const {s, go} = props;
-  // Live states shown in the boxes.
-  const [key, setKey] = useState<boolean | null>(null);
-  const [mem, setMem] = useState<BackupInfo | null>(null);
-  const [sd, setSd] = useState<SdCopyInfo | null>(null);
-  const [kd, setKd] = useState<{auth: boolean; at: number | null} | null>(null);
-  useEffect(() => {
-    getApiKey()
-      .then(k => setKey(k !== null))
-      .catch(() => setKey(false));
-    readBackupInfo().then(setMem);
-    readSdCopyInfo().then(setSd);
-    Promise.all([getKDriveAuth(), readKDriveInfo()])
-      .then(([a, i]) => setKd({auth: a !== null, at: i?.at ?? null}))
-      .catch(() => setKd({auth: false, at: null}));
-  }, []);
-  const when = (ms: number): string => {
-    const d = new Date(ms);
-    return `${d.getDate()} ${
-      [
-        'Jan',
-        'Feb',
-        'Mar',
-        'Apr',
-        'May',
-        'Jun',
-        'Jul',
-        'Aug',
-        'Sep',
-        'Oct',
-        'Nov',
-        'Dec',
-      ][d.getMonth()]
-    } ${hm(d).slice(0, 2)}:${hm(d).slice(2)}`;
+  const [v, setV] = useState(props.value);
+  const [msg, setMsg] = useState('');
+  // 1.8.1: typing a long path with the pen is hard: paste it, or read it
+  const paste = (): void => {
+    overlayModule()
+      ?.getClipboardText?.()
+      .then(r => {
+        const x = (r?.text ?? '').trim();
+        if (x === '') {
+          setMsg('The clipboard is empty: copy the text first.');
+        } else {
+          setV(x);
+          setMsg('Pasted: check it, then Save.');
+        }
+      })
+      .catch(() => setMsg('Could not read the clipboard.'));
   };
-  const spec = modelSpec(s.mistralModel, s.mistralCustom);
-  const priv = s.excluded.length;
-  const backups = [
-    `cache ${
-      !s.autoCacheBackup ? 'off' : mem ? `✓ ${when(mem.at)}` : 'not yet'
-    }`,
-    `SD card ${!s.autoSdCopy ? 'off' : sd ? `✓ ${when(sd.at)}` : 'not yet'}`,
-    `kDrive ${
-      !s.autoKDrive
-        ? 'off'
-        : kd === null
-        ? '…'
-        : !kd.auth
-        ? '⚠ not connected'
-        : kd.at
-        ? `✓ ${when(kd.at)}`
-        : 'not yet'
-    }`,
-  ].join(' · ');
-  const kdWarn = s.autoKDrive && kd !== null && !kd.auth;
-
-  // 1.4: two columns, the notes and the recordings (documents are no
-  // longer read)
-  const rows: Cell[][] = [
-    [
-      {kind: 'head', title: 'Notes'},
-      {kind: 'head', title: 'Audio'},
-    ],
-    [
-      {
-        kind: 'open',
-        title: 'Which notes',
-        sub: `one tree for Note/ and Document/ · ${
-          priv === 0
-            ? 'nothing excluded'
-            : `${priv} excluded folder${priv === 1 ? '' : 's'} or note${
-                priv === 1 ? '' : 's'
-              }`
-        }`,
-        go: 'sources',
-      },
-      {
-        kind: 'open',
-        title: 'Which recordings',
-        sub: `${s.audioUsb ? 'DJI mic' : 'no USB'} · ${
-          s.audioFolders.length
-        } folder${s.audioFolders.length === 1 ? '' : 's'}`,
-        go: 'audio-sources',
-      },
-    ],
-    [
-      {kind: 'type', title: '.note', sub: 'handwritten'},
-      {
-        kind: 'open',
-        title: 'Prepare',
-        sub:
-          s.audioKeep === 'none'
-            ? '.wav → .aac, nothing kept'
-            : '.wav → .aac on the SD card',
-        go: 'audio-prepare',
-      },
-    ],
-    [
-      {kind: 'auto', title: 'Tablet reading', sub: 'a hint for Mistral'},
-      {kind: 'line'},
-    ],
-    [
-      {
-        kind: 'open',
-        title: 'Page images',
-        sub: `PNG ${s.png ? 'on' : 'off'}`,
-        go: 'images',
-      },
-      {kind: 'line'},
-    ],
-    [
-      {
-        kind: 'open',
-        title: 'Transcript',
-        sub: s.mistralMd ? `Mistral ${spec.label}` : 'off',
-        go: 'transcript',
-      },
-      {
-        kind: 'open',
-        title: 'Transcript',
-        sub:
-          s.audioModel === 'mini'
-            ? 'Voxtral Mini'
-            : s.audioModel === 'custom'
-            ? s.audioCustom || 'Voxtral'
-            : 'Voxtral Small',
-        go: 'audio-transcript',
-      },
-    ],
-    [
-      {
-        kind: 'open',
-        title: 'Build the .md',
-        sub: 'your rules for notes',
-        go: 'build',
-      },
-      {
-        kind: 'open',
-        title: 'Build the .md',
-        sub: 'your rules for audio',
-        go: 'audio-build',
-      },
-    ],
-  ];
-
-  const rowH = Math.round(76 * z.scale);
-  const box = (c: Cell, i: number): React.JSX.Element => {
-    const flex = c.span ?? 1;
-    const wrap = {flex, paddingHorizontal: 6};
-    if (c.kind === 'line' || c.kind === 'none') {
-      return (
-        <View key={i} style={{...wrap, alignItems: 'center'}}>
-          {c.kind === 'line' && (
-            <View style={{width: 2, height: rowH, backgroundColor: C.fg}} />
-          )}
-        </View>
-      );
+  const fromFile = (): void => {
+    if (props.file === undefined) {
+      return;
     }
-    const isHead = c.kind === 'head';
-    const isType = c.kind === 'type';
-    const canOpen = c.go !== undefined;
-    const inner = (
-      <View
-        style={{
-          minHeight: isHead ? rowH * 0.7 : rowH,
-          borderRadius: 8,
-          borderWidth: isHead ? 0 : isType ? 3 : c.kind === 'open' ? 2 : 1,
-          borderColor: C.line,
-          backgroundColor: isHead ? C.fg : C.bg,
-          alignItems: 'center',
-          justifyContent: 'center',
-          paddingHorizontal: 8,
-          paddingVertical: 6,
-        }}>
-        <Text
-          style={{
-            fontSize: isType ? z.big : z.font,
-            fontWeight: '700',
-            color: isHead ? C.bg : C.fg,
-            textAlign: 'center',
-          }}
-          numberOfLines={1}>
-          {c.title}
-          {canOpen ? ' ›' : ''}
-        </Text>
-        {c.sub !== undefined && (
-          <Text
-            style={{
-              fontSize: z.small,
-              color: C.fg,
-              textAlign: 'center',
-              marginTop: 2,
-            }}
-            numberOfLines={2}>
-            {c.kind === 'auto' ? (
-              <Text style={{fontStyle: 'italic'}}>automatic · </Text>
-            ) : null}
-            {c.sub}
-          </Text>
-        )}
-      </View>
-    );
-    return (
-      <View key={i} style={wrap}>
-        {canOpen ? (
-          <TouchableOpacity onPress={() => go(c.go as Page)}>
-            {inner}
-          </TouchableOpacity>
-        ) : (
-          inner
-        )}
-      </View>
-    );
+    readTextFileUtf8(props.file)
+      .then(raw => {
+        const x = (raw ?? '').split(/\r?\n/)[0].trim();
+        if (x === '') {
+          setMsg(`Nothing in ${props.file}.`);
+        } else {
+          setV(x);
+          setMsg('Read from the file: check it, then Save.');
+        }
+      })
+      .catch(() => setMsg(`No file ${props.file}.`));
   };
-  // ▼ under each column that goes on (the row's own column layout).
-  const arrows = (cols: number[]): React.JSX.Element => (
-    <View style={{flexDirection: 'row', height: Math.round(26 * z.scale)}}>
-      {[0, 1].map(k => (
-        <View key={k} style={{flex: 1, alignItems: 'center'}}>
-          {cols.includes(k) && (
-            <Text
-              style={{fontSize: z.small, color: C.fg, lineHeight: z.small + 6}}>
-              ▼
-            </Text>
-          )}
-        </View>
-      ))}
-    </View>
-  );
-  const wideBox = (
-    title: string,
-    lines: string[],
-    target: Page,
-    strong = false,
-  ): React.JSX.Element => (
-    <View style={{alignItems: 'center', paddingHorizontal: 6}}>
-      <TouchableOpacity
-        onPress={() => go(target)}
-        style={{
-          width: '62%',
-          minHeight: rowH,
-          borderRadius: 8,
-          borderWidth: strong ? 4 : 2,
-          borderColor: C.line,
-          alignItems: 'center',
-          justifyContent: 'center',
-          paddingHorizontal: 10,
-          paddingVertical: 8,
-        }}>
-        <Text style={{fontSize: z.font, fontWeight: '700', color: C.fg}}>
-          {title} ›
-        </Text>
-        {lines.map(l => (
-          <Text
-            key={l}
-            style={{fontSize: z.small, color: C.fg, textAlign: 'center'}}
-            numberOfLines={2}>
-            {l}
-          </Text>
-        ))}
-      </TouchableOpacity>
-    </View>
-  );
-  const label = (t: string): React.JSX.Element => (
-    <Text
-      style={{
-        fontSize: z.small,
-        fontWeight: '700',
-        letterSpacing: 1.2,
-        color: C.dim,
-        marginTop: z.gap,
-        marginBottom: 6,
-        paddingHorizontal: 6,
-      }}>
-      {t}
-    </Text>
-  );
+  // the field shows what was saved (cleaned up) after Save
+  useEffect(() => setV(props.value), [props.value]);
+  const changed = v.trim() !== props.value;
   return (
-    <>
-      <NativeHeader
-        title="SuperIndex · Settings"
-        onClose={closeView}
-        right="Window ›"
-        onRight={toWindow}
-      />
-      <ScrollView style={{flex: 1}}>
-        <View style={{padding: dp(18)}}>
-          {s.review === true && (
-            <View
-              style={{
-                borderWidth: 3,
-                borderColor: C.line,
-                borderRadius: 8,
-                padding: z.pad,
-                marginBottom: z.gap,
-                gap: 6,
-              }}>
-              <Text style={{fontSize: z.font, fontWeight: '700', color: C.fg}}>
-                ⚠ Check these settings
-              </Text>
-              <Text style={{fontSize: z.small, color: C.fg}}>
-                They were restored from the backup, or reset (a reinstall, or a
-                damaged file). Nothing is exported or copied until you confirm
-                them. Check “Which notes” above all: what is private must be
-                unticked. After a reinstall, also import the backup (Backups →
-                Plugin cache backup → Import backup) so nothing is paid twice.
-              </Text>
-              <View style={{flexDirection: 'row'}}>
-                <Btn
-                  label="They are right"
-                  on
-                  onPress={() => {
-                    confirmSettings().catch(() => false);
-                  }}
-                />
-              </View>
-            </View>
-          )}
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              marginBottom: z.gap,
-              gap: 10,
-            }}>
-            <Text style={{flex: 1, fontSize: z.small, color: C.dim}}>
-              Tap a box with › to set it. “automatic”: nothing to set.
-            </Text>
-            <Btn
-              label="▶ Do all"
-              on
-              onPress={() => {
-                if (exportNewAndModified()) {
-                  closeView();
-                  openPanel();
-                }
-              }}
-            />
-          </View>
-          {rows.map((r, k) => (
-            <View key={k}>
-              <View style={{flexDirection: 'row'}}>{r.map(box)}</View>
-              {k === 0 ? (
-                <View style={{height: z.gap}} />
-              ) : k < rows.length - 1 ? (
-                arrows([0, 1])
-              ) : null}
-            </View>
-          ))}
-          {label('COMMON OUTPUT')}
-          {wideBox(
-            'Export folder',
-            [
-              `export folder ${shortDir(s.folder).replace(
-                /^Internal storage\//,
-                '',
-              )}`,
-              `index & README for Copilot (automatic) · change package ${
-                s.changes ? 'on' : 'off'
-              }`,
-            ],
-            'export',
-          )}
-          {arrows([])}
-          {wideBox('Backups', [backups], 'backup', kdWarn)}
-          {label('SHARED')}
-          {wideBox(
-            'Account, tools & display',
-            [
-              `Mistral ${
-                key === null ? '…' : key ? 'key ✓' : '⚠ no key yet'
-              } · import · README · clean-up · text size ${
-                SCALE_STEPS.find(st => st.value === s.textScale)?.label ?? 'M'
-              }`,
-            ],
-            'shared',
-          )}
+    <View style={{marginBottom: z.gap}}>
+      <Label>{props.label}</Label>
+      <View style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
+        <View style={{flex: 1}}>
+          <Field
+            value={v}
+            onChangeText={setV}
+            placeholder={props.placeholder}
+          />
         </View>
-      </ScrollView>
-    </>
+        <Btn
+          label="Save"
+          on={changed}
+          disabled={!changed}
+          onPress={() => {
+            Promise.resolve(props.onSave(v))
+              .then(setMsg)
+              .catch(e => setMsg((e as Error).message));
+          }}
+        />
+      </View>
+      <View style={{flexDirection: 'row', gap: 10, marginTop: 6}}>
+        <Btn label="Paste" onPress={paste} />
+        {props.file !== undefined && (
+          <Btn label="From file" onPress={fromFile} />
+        )}
+      </View>
+      <Text style={{fontSize: z.small, color: C.dim, marginTop: 4}}>
+        {msg !== '' ? msg : props.hint}
+      </Text>
+    </View>
+  );
+}
+
+// 1.8: shown at the top of the settings after a restore or a reset.
+function ReviewBanner(): React.JSX.Element {
+  const z = useSizes();
+  return (
+    <View
+      style={{
+        borderWidth: 3,
+        borderColor: C.line,
+        borderRadius: 8,
+        padding: z.pad,
+        margin: dp(18),
+        gap: 6,
+      }}>
+      <Text style={{fontSize: z.font, fontWeight: '700', color: C.fg}}>
+        ⚠ Check these settings
+      </Text>
+      <Text style={{fontSize: z.small, color: C.fg}}>
+        They were restored from the backup, or reset (a reinstall, or a damaged
+        file). Nothing is exported or copied until you confirm them. Check Notes
+        above all: what is private must be unticked. After a reinstall, also
+        import the backup (Export &amp; backups → Plugin cache backup → Import
+        backup) so nothing is paid twice.
+      </Text>
+      <View style={{flexDirection: 'row'}}>
+        <Btn
+          label="They are right"
+          on
+          onPress={() => {
+            confirmSettings().catch(() => false);
+          }}
+        />
+      </View>
+    </View>
   );
 }
 
@@ -1903,11 +1736,6 @@ function SdCopySection(props: {
         ) : (
           <>
             <Btn
-              label="Copy to SD card now"
-              onPress={() => run(false)}
-              disabled={!card}
-            />
-            <Btn
               label="Check the card"
               onPress={() => run(true, true)}
               disabled={!card}
@@ -1916,7 +1744,8 @@ function SdCopySection(props: {
               <Btn
                 label={`Copy the ${missing}`}
                 on
-                onPress={() => run(false)}
+                // verify: also what the card lost (the plugin's memory says copied)
+                onPress={() => run(true)}
               />
             )}
           </>
@@ -2032,7 +1861,10 @@ function SdFolders(props: {
 function KDriveSection(props: {
   s: Settings;
   set: (p: Partial<Settings>) => void;
+  // 1.8: the account (Accounts) or the backup (Export & backups)
+  part: 'login' | 'copy';
 }): React.JSX.Element {
+  const login = props.part === 'login';
   const z = useSizes();
   const {s, set} = props;
   const [info, setInfo] = useState<KDriveInfo | null>(null);
@@ -2088,7 +1920,7 @@ function KDriveSection(props: {
               } sent (${mbLong(r.bytes)}); all ${r.files} files are on kDrive.`
             : `${r.copied} sent, ${r.failed} NOT sent (${
                 r.error ?? 'stopped'
-              }). Upload again to continue: what is sent is kept.`,
+              }). Check kDrive again, then send what is missing: what is sent is kept.`,
         );
       }
     } catch (e) {
@@ -2162,24 +1994,44 @@ function KDriveSection(props: {
     await test(a);
   };
   return (
-    <Section title="kDrive backup">
-      <BackupFolderName which="kdrive" s={props.s} set={props.set} />
-      <Text style={{fontSize: z.small, color: C.dim, lineHeight: z.font + 4}}>
-        Your kDrive (Infomaniak). With two-factor login, use an application
-        password (Infomaniak Manager → profile → Security → Application
-        passwords). Kept inside the plugin only. The test writes then deletes
-        two small files in{` <kDrive>/${props.s.kdriveFolder}`}.
-      </Text>
+    <Section title={login ? 'kDrive account' : 'kDrive backup'}>
+      {!login && (
+        <BackupFolderName which="kdrive" s={props.s} set={props.set} />
+      )}
+      {login && (
+        <Text style={{fontSize: z.small, color: C.dim, lineHeight: z.font + 4}}>
+          Your kDrive (Infomaniak). With two-factor login, use an application
+          password (Infomaniak Manager → profile → Security → Application
+          passwords). Kept inside the plugin only. The test writes then deletes
+          two small files in{` <kDrive>/${props.s.kdriveFolder}`}.
+        </Text>
+      )}
       <Text style={{fontSize: z.font, color: C.fg, marginTop: z.gap}}>
         {auth === undefined
           ? 'Reading…'
           : auth === null
-          ? 'Not connected.'
+          ? login
+            ? 'Not connected.'
+            : 'Not connected: connect it in Accounts.'
           : `Connected: ${auth.email} · password …${auth.pass.slice(-3)}${
               auth.drive ? ` · kDrive "${auth.drive}"` : ''
             }`}
       </Text>
-      {auth?.drive && (
+      {!login && (
+        <View style={{marginTop: z.gap}}>
+          <Check
+            label="Send to kDrive after every export"
+            hint={
+              auth?.drive
+                ? 'after the SD card copy, if ticked'
+                : 'not connected: connect it in Accounts first'
+            }
+            on={s.autoKDrive}
+            onPress={() => set({autoKDrive: !s.autoKDrive})}
+          />
+        </View>
+      )}
+      {!login && auth?.drive && (
         <>
           {info && (
             <Text style={{fontSize: z.small, color: C.fg, marginTop: 4}}>
@@ -2190,14 +2042,6 @@ function KDriveSection(props: {
               } files${info.failed > 0 ? ` · ${info.failed} NOT sent` : ''}`}
             </Text>
           )}
-          <View style={{marginTop: z.gap}}>
-            <Check
-              label="Send to kDrive after every export"
-              hint="after the SD card copy, if ticked"
-              on={s.autoKDrive}
-              onPress={() => set({autoKDrive: !s.autoKDrive})}
-            />
-          </View>
           <View style={{flexDirection: 'row', gap: 10, marginTop: z.gap}}>
             {uploading ? (
               <Btn
@@ -2209,133 +2053,144 @@ function KDriveSection(props: {
               />
             ) : (
               <>
-                <Btn label="Upload now" onPress={() => upload(false)} />
                 <Btn label="Check kDrive" onPress={() => upload(true, true)} />
                 {kdMissing !== null && kdMissing > 0 && (
                   <Btn
                     label={`Send the ${kdMissing}`}
                     on
-                    onPress={() => upload(false)}
+                    // verify: also what kDrive lost
+                    onPress={() => upload(true)}
                   />
                 )}
               </>
             )}
           </View>
           <Text style={{fontSize: z.small, color: C.dim, marginTop: 4}}>
-            Check everything compares with kDrive and sends what differs
-            (slower). The first upload (~2 GB) takes hours: start it by hand, on
-            the charger. Stop keeps what is sent.
+            Check compares everything with kDrive and lists what differs, then
+            offers to send it. The first upload (~2 GB) takes hours: start it by
+            hand, on the charger. Stop keeps what is sent.
           </Text>
           {upMsg !== '' && (
             <Text style={{fontSize: z.small, color: C.fg, marginTop: z.gap}}>
               {upMsg}
             </Text>
           )}
-          <Label>Connection</Label>
         </>
       )}
-      <Label>Infomaniak e-mail</Label>
-      <Field
-        value={email}
-        onChangeText={setEmail}
-        placeholder="you@example.com"
-      />
-      <Label>Application password</Label>
-      <View style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
-        <View style={{flex: 1}}>
-          <Field
-            value={pass}
-            onChangeText={setPass}
-            placeholder={
-              auth ? 'saved — paste a new one to change it' : 'paste it'
-            }
-            secureTextEntry
-          />
-        </View>
-        <Btn
-          label="Paste"
-          onPress={() => {
-            overlayModule()
-              ?.getClipboardText?.()
-              .then(r => {
-                const t = (r?.text ?? '').trim();
-                if (t.length > 0) {
-                  setPass(t);
-                  setMsg(`Ready: …${t.slice(-3)}`);
-                } else {
-                  setMsg('The clipboard is empty: copy the password again.');
-                }
-              })
-              .catch(() => setMsg('Could not read the clipboard.'));
-          }}
-        />
-      </View>
-      {drives.length > 1 && auth && (
+      {login && (
         <>
-          <Label>kDrive to back up to</Label>
-          <Choice
-            options={drives.map(d => [d, d] as [string, string])}
-            value={auth.drive ?? drives[0]}
-            onChange={d => {
-              const a = {...auth, drive: d};
-              saveKDriveAuth(a).then(() => setAuth(a));
-            }}
+          <Label>Infomaniak e-mail</Label>
+          <Field
+            value={email}
+            onChangeText={setEmail}
+            placeholder="you@example.com"
           />
+          <Label>Application password</Label>
+          <View style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
+            <View style={{flex: 1}}>
+              <Field
+                value={pass}
+                onChangeText={setPass}
+                placeholder={
+                  auth ? 'saved — paste a new one to change it' : 'paste it'
+                }
+                secureTextEntry
+              />
+            </View>
+            <Btn
+              label="Paste"
+              onPress={() => {
+                overlayModule()
+                  ?.getClipboardText?.()
+                  .then(r => {
+                    const t = (r?.text ?? '').trim();
+                    if (t.length > 0) {
+                      setPass(t);
+                      setMsg(`Ready: …${t.slice(-3)}`);
+                    } else {
+                      setMsg(
+                        'The clipboard is empty: copy the password again.',
+                      );
+                    }
+                  })
+                  .catch(() => setMsg('Could not read the clipboard.'));
+              }}
+            />
+          </View>
+          {drives.length > 1 && auth && (
+            <>
+              <Label>kDrive to back up to</Label>
+              <Choice
+                options={drives.map(d => [d, d] as [string, string])}
+                value={auth.drive ?? drives[0]}
+                onChange={d => {
+                  const a = {...auth, drive: d};
+                  saveKDriveAuth(a).then(() => setAuth(a));
+                }}
+              />
+            </>
+          )}
+          <View style={{flexDirection: 'row', gap: 10, marginTop: z.gap}}>
+            <Btn label="Save & test" onPress={saveAndTest} disabled={busy} />
+            {auth && (
+              <Btn
+                label="Test again"
+                onPress={() => test(auth)}
+                disabled={busy}
+              />
+            )}
+            {auth && (
+              <Btn
+                label="Disconnect"
+                disabled={busy}
+                onPress={() =>
+                  clearKDriveAuth().then(() => {
+                    setAuth(null);
+                    setPass('');
+                    setDrives([]);
+                    setLines([]);
+                    setLog('');
+                    setMsg(
+                      'Disconnected: the password is erased from the plugin.',
+                    );
+                  })
+                }
+              />
+            )}
+          </View>
+          {lines.map((l, k) => (
+            <Text
+              key={k}
+              style={{
+                fontSize: z.small,
+                color: C.fg,
+                fontWeight: l.ok ? '400' : '700',
+                marginTop: 4,
+              }}>
+              {`${l.ok ? '✓' : '✗'} ${l.text}`}
+            </Text>
+          ))}
+          {msg !== '' && (
+            <Text style={{fontSize: z.small, color: C.fg, marginTop: z.gap}}>
+              {msg}
+            </Text>
+          )}
+          {log !== '' && (
+            <Text
+              selectable
+              style={{
+                fontSize: z.small - 2,
+                color: C.fg,
+                fontFamily: 'monospace',
+                marginTop: z.gap,
+                borderWidth: 1,
+                borderColor: C.line,
+                padding: 6,
+              }}>
+              {log}
+            </Text>
+          )}
         </>
-      )}
-      <View style={{flexDirection: 'row', gap: 10, marginTop: z.gap}}>
-        <Btn label="Save & test" onPress={saveAndTest} disabled={busy} />
-        {auth && (
-          <Btn label="Test again" onPress={() => test(auth)} disabled={busy} />
-        )}
-        {auth && (
-          <Btn
-            label="Disconnect"
-            disabled={busy}
-            onPress={() =>
-              clearKDriveAuth().then(() => {
-                setAuth(null);
-                setPass('');
-                setDrives([]);
-                setLines([]);
-                setLog('');
-                setMsg('Disconnected: the password is erased from the plugin.');
-              })
-            }
-          />
-        )}
-      </View>
-      {lines.map((l, k) => (
-        <Text
-          key={k}
-          style={{
-            fontSize: z.small,
-            color: C.fg,
-            fontWeight: l.ok ? '400' : '700',
-            marginTop: 4,
-          }}>
-          {`${l.ok ? '✓' : '✗'} ${l.text}`}
-        </Text>
-      ))}
-      {msg !== '' && (
-        <Text style={{fontSize: z.small, color: C.fg, marginTop: z.gap}}>
-          {msg}
-        </Text>
-      )}
-      {log !== '' && (
-        <Text
-          selectable
-          style={{
-            fontSize: z.small - 2,
-            color: C.fg,
-            fontFamily: 'monospace',
-            marginTop: z.gap,
-            borderWidth: 1,
-            borderColor: C.line,
-            padding: 6,
-          }}>
-          {log}
-        </Text>
       )}
     </Section>
   );
@@ -2464,7 +2319,10 @@ function BackupSection(props: {
   );
 }
 
-function CopilotAndCleanup(props: {folder: string}): React.JSX.Element {
+function CopilotAndCleanup(props: {
+  folder: string;
+  part: 'readme' | 'cleanup'; // 1.8: in PC Pro & Copilot, or Export & backups
+}): React.JSX.Element {
   const z = useSizes();
   const [readmeMsg, setReadmeMsg] = useState('');
   const [st, setSt] = useState<CleanState>({k: 'idle'});
@@ -2508,96 +2366,106 @@ function CopilotAndCleanup(props: {folder: string}): React.JSX.Element {
   };
 
   return (
-    <Section title="Export folder tools">
-      <View style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
-        <Btn
-          label={`Write ${README_NAME}`}
-          onPress={() => {
-            setReadmeMsg('Writing…');
-            writeReadme().then(p =>
-              setReadmeMsg(
-                p
-                  ? `Written to ${shortDir(
-                      p,
-                    )}. Copy it to the PC with the exports.`
-                  : 'Could not write it.',
-              ),
-            );
-          }}
-        />
-      </View>
-      <Text style={{fontSize: z.small, color: C.dim, marginTop: 4}}>
-        {readmeMsg ||
-          'Explains the files and their names to Copilot. Write it again after changing the formats or the file name.'}
-      </Text>
-
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 10,
-          marginTop: z.gap + 6,
-        }}>
-        <Btn
-          label="Clean-up export folder…"
-          disabled={busy || st.k === 'plan'}
-          onPress={scan}
-        />
-      </View>
-      <Text style={{fontSize: z.small, color: C.dim, marginTop: 4}}>
-        Keeps only the newest export of each note and format, and removes
-        unfinished ones. Custom-named files are never touched. You see the list
-        before anything is deleted.
-      </Text>
-      {st.k === 'busy' && (
-        <Text style={{fontSize: z.font, color: C.fg, marginTop: z.gap}}>
-          {st.what}
-        </Text>
-      )}
-      {st.k === 'msg' && (
-        <Text style={{fontSize: z.font, color: C.fg, marginTop: z.gap}}>
-          {st.text}
-        </Text>
-      )}
-      {st.k === 'plan' && (
-        <View
-          style={{
-            marginTop: z.gap,
-            borderWidth: 2,
-            borderColor: C.line,
-            borderRadius: z.radius,
-            padding: z.pad,
-          }}>
-          <Text style={{fontSize: z.font, fontWeight: '700', color: C.fg}}>
-            {st.files.length} file{st.files.length === 1 ? '' : 's'} to delete (
-            {mb(st.files.reduce((n, f) => n + f.size, 0))}):
+    <Section
+      title={
+        props.part === 'readme' ? 'README for Copilot' : 'Clean up the export'
+      }>
+      {props.part === 'readme' && (
+        <>
+          <View style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
+            <Btn
+              label={`Write ${README_NAME}`}
+              onPress={() => {
+                setReadmeMsg('Writing…');
+                writeReadme().then(p =>
+                  setReadmeMsg(
+                    p
+                      ? `Written to ${shortDir(
+                          p,
+                        )}. Copy it to the PC with the exports.`
+                      : 'Could not write it.',
+                  ),
+                );
+              }}
+            />
+          </View>
+          <Text style={{fontSize: z.small, color: C.dim, marginTop: 4}}>
+            {readmeMsg ||
+              'In EXPORT_FULL; rewritten by every export when the settings change it. The change package has its own, for the PC folder.'}
           </Text>
-          {st.files.slice(0, 40).map(f => (
-            <Text
-              key={`${f.dir}/${f.name}`}
-              style={{fontSize: z.small, color: C.fg}}
-              numberOfLines={1}>
-              {`• ${rel(f.dir)}${f.name}${
-                f.unfinished ? '  (unfinished export)' : ''
-              }`}
-            </Text>
-          ))}
-          {st.files.length > 40 && (
-            <Text style={{fontSize: z.small, color: C.dim}}>
-              … and {st.files.length - 40} more
+        </>
+      )}
+      {props.part === 'cleanup' && (
+        <>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+              marginTop: z.gap + 6,
+            }}>
+            <Btn
+              label="Clean-up export folder…"
+              disabled={busy || st.k === 'plan'}
+              onPress={scan}
+            />
+          </View>
+          <Text style={{fontSize: z.small, color: C.dim, marginTop: 4}}>
+            Keeps only the newest export of each note and format, and removes
+            unfinished ones. Custom-named files are never touched. You see the
+            list before anything is deleted.
+          </Text>
+          {st.k === 'busy' && (
+            <Text style={{fontSize: z.font, color: C.fg, marginTop: z.gap}}>
+              {st.what}
             </Text>
           )}
-          <View style={{flexDirection: 'row', gap: 10, marginTop: z.gap}}>
-            <Btn
-              label={`Delete ${st.files.length} file${
-                st.files.length === 1 ? '' : 's'
-              }`}
-              on
-              onPress={() => del(st.files)}
-            />
-            <Btn label="Cancel" onPress={() => setSt({k: 'idle'})} />
-          </View>
-        </View>
+          {st.k === 'msg' && (
+            <Text style={{fontSize: z.font, color: C.fg, marginTop: z.gap}}>
+              {st.text}
+            </Text>
+          )}
+          {st.k === 'plan' && (
+            <View
+              style={{
+                marginTop: z.gap,
+                borderWidth: 2,
+                borderColor: C.line,
+                borderRadius: z.radius,
+                padding: z.pad,
+              }}>
+              <Text style={{fontSize: z.font, fontWeight: '700', color: C.fg}}>
+                {st.files.length} file{st.files.length === 1 ? '' : 's'} to
+                delete ({mb(st.files.reduce((n, f) => n + f.size, 0))}):
+              </Text>
+              {st.files.slice(0, 40).map(f => (
+                <Text
+                  key={`${f.dir}/${f.name}`}
+                  style={{fontSize: z.small, color: C.fg}}
+                  numberOfLines={1}>
+                  {`• ${rel(f.dir)}${f.name}${
+                    f.unfinished ? '  (unfinished export)' : ''
+                  }`}
+                </Text>
+              ))}
+              {st.files.length > 40 && (
+                <Text style={{fontSize: z.small, color: C.dim}}>
+                  … and {st.files.length - 40} more
+                </Text>
+              )}
+              <View style={{flexDirection: 'row', gap: 10, marginTop: z.gap}}>
+                <Btn
+                  label={`Delete ${st.files.length} file${
+                    st.files.length === 1 ? '' : 's'
+                  }`}
+                  on
+                  onPress={() => del(st.files)}
+                />
+                <Btn label="Cancel" onPress={() => setSt({k: 'idle'})} />
+              </View>
+            </View>
+          )}
+        </>
       )}
     </Section>
   );
@@ -2606,7 +2474,7 @@ function CopilotAndCleanup(props: {folder: string}): React.JSX.Element {
 // 1.3: Build the .md, the same page for notes, documents and recordings.
 const FIELD_LABEL: Record<string, string> = {
   source: 'source (Supernote, Document, Audio)',
-  note: 'path of the note',
+  note: 'the note (a recording: its linked page)',
   document: 'path of the document',
   recording: 'recording file(s)',
   type: 'type (pdf, epub)',
@@ -2625,13 +2493,15 @@ const FIELD_LABEL: Record<string, string> = {
   audio: 'compressed audio kept',
   exported_at: 'export date',
   images_folder: 'images folder',
+  starred_pages: 'starred pages (⭐)',
+  keywords: 'keywords of the note',
 };
 const KIND_TEXT: Record<MdKind, string> = {
   notes:
-    'One file per note: EXPORT_FULL/Notes/Pro/Réunion/Réunion_Mistral.md, one "## Page N" section per page.',
-  docs: 'One file per document: EXPORT_FULL/Documents/Cours/Rapport/Rapport_Text.md, one "## Page N" per PDF page or "## Chapter N" per book chapter.',
+    'One file per note: EXPORT_FULL/Notes/Pro/Meeting/Meeting_Mistral.md, one "## Page N" section per page.',
+  docs: 'One file per document: EXPORT_FULL/Documents/Courses/Report/Report_Text.md, one "## Page N" per PDF page or "## Chapter N" per book chapter.',
   audio:
-    'One file per recording: Note/Audio/2026-11-19_1427_Voxtral.md (a copy in EXPORT_FULL/Notes/Audio/), one "## mm:ss" section per interval.',
+    'One file per recording: Note/Audio/2026-11-19_1427_Voxtral.md (in the export, next to its linked note, else in EXPORT_FULL/Notes/Audio/), one "## mm:ss" section per interval.',
 };
 // 1.3: where a recording's headings go.
 function AudioHeadingsSection(props: {
@@ -2879,7 +2749,7 @@ function BuildRules(props: {
           {kind === 'notes' && (
             <Check
               label="Link each page to its image"
-              hint="<!-- source-image: pages/Réunion_p001.png --> (with the PNG export)"
+              hint="<!-- source-image: pages/Meeting_p001.png --> (with the PNG export)"
               on={r.images}
               onPress={() => setRules({images: !r.images})}
             />
@@ -2981,6 +2851,7 @@ function UserTextEditor(props: {
   const z = useSizes();
   const [text, setText] = useState<string | null>(null);
   const [saved, setSaved] = useState('');
+  const [pcOpen, setPcOpen] = useState(false); // 1.8: the PC copy's buttons
   const [msg, setMsg] = useState('');
   const {name} = props;
   // what is on screen and what was last loaded, for the listener below
@@ -3081,19 +2952,26 @@ function UserTextEditor(props: {
           disabled={text === saved}
           onPress={save}
         />
-        <Btn label="Re-read" onPress={reread} />
+        <Btn
+          label={pcOpen ? 'PC copy ✕' : 'PC copy ›'}
+          onPress={() => setPcOpen(o => !o)}
+        />
         <Text style={{flex: 1, fontSize: z.small, color: C.fg}}>{msg}</Text>
       </View>
-      <View
-        style={{
-          flexDirection: 'row',
-          flexWrap: 'wrap',
-          gap: 10,
-          marginTop: 6,
-        }}>
-        <Btn label="Export to MyStyle" onPress={doExport} />
-        <Btn label="Import from MyStyle" onPress={doImport} />
-      </View>
+      {pcOpen && (
+        <View
+          style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            gap: 10,
+            marginTop: 6,
+          }}>
+          {/* 1.8: to edit it on the PC (the MyStyle copy, over USB) */}
+          <Btn label="Export to MyStyle" onPress={doExport} />
+          <Btn label="Import from MyStyle" onPress={doImport} />
+          <Btn label="Re-read" onPress={reread} />
+        </View>
+      )}
       <Text style={{fontSize: z.small, color: C.dim, marginTop: 4}}>
         {props.hint}
       </Text>
@@ -3175,6 +3053,20 @@ function TextFileEditor(props: {
           disabled={text === saved}
           onPress={() => {
             save();
+          }}
+        />
+        <Btn
+          label="Import from MyStyle"
+          onPress={() => {
+            // 1.8.2: the file as it is now (put there from the PC)
+            readTextFileUtf8(path)
+              .catch(() => null)
+              .then(f => {
+                const v = (f ?? '').replace(/\n$/, '');
+                setText(v);
+                setSaved(v);
+                setMsg(v === '' ? `No ${name} in MyStyle yet.` : 'Imported.');
+              });
           }}
         />
         <Text style={{flex: 1, fontSize: z.small, color: C.fg}}>{msg}</Text>
@@ -3401,8 +3293,7 @@ function MistralSection(props: {
       <Section title="API key">
         <Text style={{fontSize: z.small, color: C.dim, lineHeight: z.font + 4}}>
           Up to 3 named keys (an account, a budget…). The one ticked is used;
-          switch here or at the top of the window's Export tab. Kept inside the
-          plugin only, never in a backup.
+          switch here. Kept inside the plugin only, never in a backup.
         </Text>
         <KeyRingEditor />
       </Section>
@@ -3456,7 +3347,7 @@ function MistralSection(props: {
       <UserTextEditor
         name={USER_TEXTS.handwrittenGlossary}
         placeholder="names, acronyms, jargon you write often, one per line"
-        hint="The biggest quality lever. Reference file handwritten-glossary.txt (private, cached); the MyStyle copy is moved by Export/Import. Used for the notes and the recordings."
+        hint="The biggest quality lever. Reference file handwritten-glossary.txt (private, cached); the MyStyle copy is moved by Export/Import. Used for the notes (and for the recordings when they have no audio glossary)."
       />
       <Text style={{fontSize: z.small, color: C.dim, marginTop: z.gap}}>
         Pages already transcribed keep their text when you change the model, the

@@ -297,7 +297,7 @@ const writableFolder = async (
     );
     if (!here.some(Boolean)) {
       throw new Error(
-        `the folder ${folder} is not on the card. If you renamed it, type its new name in Settings → Backups (at the top). Nothing was copied`,
+        `the folder ${folder} is not on the card. If you renamed it, type its new name in Settings → Export & backups (its backup section). Nothing was copied`,
       );
     }
   }

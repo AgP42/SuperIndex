@@ -282,6 +282,14 @@ export const EXPORTED_AT_RE = /^exported_at: .*$/m;
 // path of its image. `exportedAt` is the day the text last changed: the
 // caller keeps the old date when nothing else changed (sameTranscript), so
 // the file keeps its date while its pages stay the same.
+// 1.10: a page's image, as Obsidian embeds it (small; a tap opens it). The
+// comment stays: it says what the line is, for Copilot and for the rules.
+export const imageLines = (path: string): string[] => [
+  '<!-- source-image: -->',
+  // a name Obsidian's [[…]] cannot hold (# | [ ] ^): the plain Markdown form
+  /[#|[\]^]/.test(path) ? `![](<${path}>)` : `![[${path}|400]]`,
+];
+
 export const composeMistralMd = (
   note: string,
   model: string,
@@ -292,6 +300,10 @@ export const composeMistralMd = (
     modifiedAt?: string; // the note's last change (SuperIndex 1.0)
     notePath?: string; // "Note/Pro/Réunion.note"
     image?: (page0: number) => string;
+    // 1.10: the tablet's own marks: starred pages (0-based) and keywords
+    stars?: readonly number[];
+    keywords?: ReadonlyArray<{p: number; t: string}>;
+    created?: (page0: number) => string | undefined; // 1.11: "2026-11-21 14:20"
   } = {
     exportedAt: '',
   },
@@ -307,6 +319,16 @@ export const composeMistralMd = (
     ...(opts.modifiedAt ? [`note_modified: ${opts.modifiedAt}`] : []),
     `exported_at: ${opts.exportedAt}`,
     ...(opts.image !== undefined ? ['images_folder: pages'] : []),
+    ...((opts.stars ?? []).length > 0
+      ? [`starred_pages: [${(opts.stars ?? []).map(p => p + 1).join(', ')}]`]
+      : []),
+    ...((opts.keywords ?? []).length > 0
+      ? [
+          `keywords: [${[...new Set((opts.keywords ?? []).map(k => k.t))]
+            .map(k => JSON.stringify(k))
+            .join(', ')}]`,
+        ]
+      : []),
     '---',
     '',
     `# ${note}`,
@@ -321,7 +343,24 @@ export const composeMistralMd = (
   for (const p of pages) {
     out.push('', `## Page ${p.page0 + 1}`, '');
     if (opts.image !== undefined) {
-      out.push(`<!-- source-image: pages/${opts.image(p.page0)} -->`, '');
+      // 1.10: Obsidian shows the page small, a tap opens it
+      out.push(...imageLines(`pages/${opts.image(p.page0)}`), '');
+    }
+    const created = opts.created?.(p.page0);
+    const marks = [
+      created !== undefined ? `Page created ${created}` : '',
+      (opts.stars ?? []).includes(p.page0) ? '⭐ Starred page' : '',
+      ((kw: string[]) => (kw.length > 0 ? `Keywords: ${kw.join(', ')}` : ''))([
+        ...new Set(
+          (opts.keywords ?? [])
+            .filter(k => k.p === p.page0)
+            .map(k => k.t.replace(/\s+/g, ' ').trim())
+            .filter(Boolean),
+        ),
+      ]),
+    ].filter(Boolean);
+    if (marks.length > 0) {
+      out.push(`> ${marks.join(' · ')}`, '');
     }
     if (p.kind === 'blank') {
       out.push('(blank page)');

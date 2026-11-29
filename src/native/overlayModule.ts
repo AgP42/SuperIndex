@@ -102,6 +102,12 @@ export type OverlayModule = {
       channels?: number;
     }
   >;
+  // 1.6: the end of an ADTS .aac from `fromSeconds` on (a looped answer)
+  cutAdts?: (
+    src: string,
+    dst: string,
+    fromSeconds: number,
+  ) => Promise<NativeResult & {seconds?: number}>;
   splitAdts?: (
     src: string,
     prefix: string,

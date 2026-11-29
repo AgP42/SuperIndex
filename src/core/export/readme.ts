@@ -9,7 +9,9 @@ export const README_NAME = 'README_COPILOT.md';
 
 type ReadmeSettings = Pick<Settings, 'png' | 'mistralMd'>;
 
-export const copilotReadme = (s: ReadmeSettings): string => {
+// base (1.7): the folder this README sits in, inside EXPORT_FULL: '' for
+// EXPORT_FULL itself, 'Notes/Pro' for the PC copy of the professional notes.
+export const copilotReadme = (s: ReadmeSettings, base = ''): string => {
   const mistral = s.mistralMd;
   const main = '_Mistral.md';
   const files = [
@@ -27,13 +29,21 @@ English and German.
 
 ## Where things are
 
-- **\`EXPORT_FULL/Notes/\`** mirrors the tablet's notebooks, **\`EXPORT_FULL/Documents/\`**
-  its PDF and EPUB documents (\`<Document>_Text.md\`: their text, one section per
-  page or chapter), and **\`EXPORT_FULL/Notes/Audio/\`** the transcripts of my
-  recorded meetings (\`<date>_<time>_Voxtral.md\`, the speakers told apart).
+${
+  base === ''
+    ? `- **\`Notes/\`** mirrors the tablet's notebooks, **\`Documents/\`** its PDF
+  and EPUB documents (\`<Document>_Text.md\`: their text, one section per page
+  or chapter), and **\`Notes/Audio/\`** the transcripts of my recorded meetings
+  that are not linked to a notebook (\`<date>_<time>_Voxtral.md\`).`
+    : `- This folder mirrors the notebooks of \`${base}\` on the tablet.`
+}
+- **A recorded meeting** linked to the notebook where I took notes during it
+  has its transcript in that notebook's folder
+  (\`<Notebook>_<date>_<time>_Voxtral.md\`, the speakers told apart; its
+  header names the notebook page).
 - **One folder per notebook**, inside folders that mirror the tablet
-  (\`EXPORT_FULL/Notes/Pro/Clients/Réunion/\`). It holds the notebook's ${
-    mistral ? '**transcript** (`Réunion_Mistral.md`) and its ' : ''
+  (\`…/Clients/Meeting/\`). It holds the notebook's ${
+    mistral ? '**transcript** (`Meeting_Mistral.md`) and its ' : ''
   }**page images** in the sub-folder \`pages/\`.
   The file names never change: each export replaces the previous version.
 - **\`${INDEX_NAME}\`** (in this folder, rewritten at every export) lists every

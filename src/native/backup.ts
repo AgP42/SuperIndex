@@ -396,7 +396,7 @@ export const exportBackup = async (): Promise<BackupInfo> => {
   const prev = await readBackupInfo();
   if ((await backupOwner(priv)) === 'other') {
     throw new Error(
-      'the backup in MyStyle is from another install (a reinstall?): import it first (Settings → Backups → Plugin cache backup → Import backup). Nothing was saved',
+      'the backup in MyStyle is from another install (a reinstall?): import it first (Settings → Export & backups → Plugin cache backup → Import backup). Nothing was saved',
     );
   }
   const owner = await installId(priv);

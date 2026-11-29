@@ -21,13 +21,18 @@ import {
   type AudioRec,
   type AudioSource,
 } from './audioStore';
-import {audioLink} from './noteLinks';
+import {linkByItself, setAudioCheck} from './noteLinks';
 import {
   AUDIO_MODELS,
   PART_MAX_S,
   audioModelId,
+  EUR_PER_USD,
+  clock,
+  cutTranscription,
   errorText,
+  findLoop,
   glossaryTerms,
+  joinTail,
   parseTranscription,
   stitchParts,
   transcriptionFields,
@@ -40,7 +45,17 @@ import {AUDIO_NOTE_DIR} from '../core/export/layout';
 import {pad2} from '../core/export/naming';
 import {base64ToBytes} from '../core/util/base64';
 import {MISTRAL_API} from '../core/mistral/http';
-import {askTopics, dataOf, saveAudioData, writeAudioMd} from './audioMd';
+import {
+  askTopics,
+  audioDataPath,
+  audioExportCopy,
+  dataOf,
+  saveAudioData,
+  writeAudioMd,
+} from './audioMd';
+import {fullPath} from './mdRules';
+import {packageDeleted} from './changePackage';
+import {reloadAudioTexts} from './searchSource';
 
 import {getUserText, USER_TEXTS} from './userTexts';
 export const SD_AUDIO = 'SuperIndex-Audio';
@@ -140,7 +155,7 @@ export type Found = {
   sources: string[];
   groups: AudioGroup[]; // new recordings, the parts of one meeting together
   prepared: AudioRec[];
-  // 1.5: the transcribed ones too, to link a note and confirm the speakers
+  // the transcribed ones too (to read them, to link another note)
   done: AudioRec[];
   ignored: number;
 };
@@ -179,7 +194,7 @@ export const findRecordings = async (s: Settings): Promise<Found> => {
       .filter(r => r.state !== 'done')
       .sort((a, b) => (b.start ?? b.preparedAt) - (a.start ?? a.preparedAt)),
     done: Object.values(st.recs)
-      .filter(r => r.state === 'done')
+      .filter(r => r.state === 'done' && r.deleted !== true && !r.silent)
       .sort((a, b) => (b.start ?? b.doneAt ?? 0) - (a.start ?? a.doneAt ?? 0)),
     ignored: Object.keys(st.ignored).length,
   };
@@ -354,9 +369,11 @@ export const audioTerms = async (s: Settings): Promise<string[]> => {
   if (!s.audioGlossary) {
     return [];
   }
-  const g = await readGlossary();
-  const a = await getUserText(USER_TEXTS.audioGlossary);
-  return glossaryTerms(`${a}\n${g}`);
+  // 1.8.2: the audio glossary (one term per line) when there is one; the
+  // notes' glossary is written for handwriting ("People: a, b…", "qd =
+  // quand") and gave Voxtral its labels, not its names
+  const a = glossaryTerms(await getUserText(USER_TEXTS.audioGlossary));
+  return a.length > 0 ? a : glossaryTerms(await readGlossary());
 };
 
 const mimeOf = (path: string): string =>
@@ -373,7 +390,7 @@ const mimeOf = (path: string): string =>
 // EXPORT_FULL/Notes/Audio/.
 export const audioMdPath = (r: AudioRec): string =>
   `${AUDIO_NOTE_DIR}/${r.stem}_Voxtral.md`;
-export {audioExportCopy, audioTextDir} from './audioMd';
+export {audioExportCopy} from './audioMd';
 
 export type AudioDone = {
   md: string;
@@ -391,13 +408,11 @@ export const transcribeRec = async (
   const t0 = Date.now();
   const model = audioModelId(s.audioModel, s.audioCustom);
   if (model === '') {
-    throw new Error(
-      'no Voxtral model id: type one in Settings → Audio → Transcript',
-    );
+    throw new Error('no Voxtral model id: type one in Settings → Recordings');
   }
   const key = await getApiKey();
   if (key === null) {
-    throw new Error('no Mistral key: add it in Settings → Mistral account');
+    throw new Error('no Mistral key: add it in Settings → Accounts');
   }
   if (
     !(await ensureInternetPermission(
@@ -418,7 +433,7 @@ export const transcribeRec = async (
       `its prepared audio is gone (${rec.upload.replace(
         /^.*\//,
         '',
-      )}): tap Undo, then Prepare again`,
+      )}): tap "Copy it again" in Recordings`,
     );
   }
   // Parts of at most 30 min.
@@ -452,12 +467,46 @@ export const transcribeRec = async (
     terms,
   });
   const answers: Array<{tr: Transcription; offset: number}> = [];
+  const loops: string[] = []; // 1.6: where text is missing after a loop
+  // One audio file sent to Voxtral, its answer.
+  const hear = async (
+    path: string,
+    seconds: number,
+    what: string,
+  ): Promise<Transcription> => {
+    const res = await mod()?.postMultipart?.(
+      `${MISTRAL_API}/v1/audio/transcriptions`,
+      key.key,
+      fields,
+      'file',
+      path,
+      mimeOf(path),
+      REQUEST_MS,
+    );
+    if (res === undefined) {
+      throw new Error('this plugin build cannot send audio');
+    }
+    if (res.success !== true) {
+      throw new Error(`no answer from Mistral (${res.message ?? res.code})`);
+    }
+    const tr = res.status === 200 ? parseTranscription(res.body ?? '') : null;
+    if (tr === null) {
+      throw new Error(errorText(res.status ?? 0, res.body ?? ''));
+    }
+    await journal(
+      `  ${what}: ${Math.round(seconds)} s sent, ${Math.round(
+        tr.seconds ?? 0,
+      )} s billed, answer in ${secs(res.ms ?? 0)} · ${tr.text.length} chars`,
+    ).catch(() => undefined);
+    return tr;
+  };
   let offset = 0;
   // 1.3.5: each part's answer is kept until the recording is done, so a
   // retry (after a failure or a Stop) sends only the parts still missing
   type PartMemo = {
     key: string;
-    parts: Record<string, {s: number; tr: Transcription}>;
+    // loops (1.6): where text is missing in that part after a loop
+    parts: Record<string, {s: number; tr: Transcription; loops?: string[]}>;
   };
   const memoPath = `${priv}/audioparts/${rec.stem}.json`;
   // the request (model, speakers, language) and the audio sent
@@ -479,6 +528,7 @@ export const transcribeRec = async (
           () => undefined,
         );
         answers.push({tr: kept.tr, offset});
+        loops.push(...(kept.loops ?? []));
         offset += part.seconds;
         continue;
       }
@@ -490,34 +540,70 @@ export const transcribeRec = async (
           ? `Voxtral · part ${k + 1}/${parts.length}…`
           : 'Voxtral is listening…',
       );
-      const res = await mod()?.postMultipart?.(
-        `${MISTRAL_API}/v1/audio/transcriptions`,
-        key.key,
-        fields,
-        'file',
-        part.path,
-        mimeOf(part.path),
-        REQUEST_MS,
-      );
-      if (res === undefined) {
-        throw new Error('this plugin build cannot send audio');
+      let tr = await hear(part.path, part.seconds, `part ${k + 1}`);
+      const partLoops: string[] = [];
+      const keep = async (): Promise<void> => {
+        memo.parts[String(k)] = {s: part.seconds, tr, loops: partLoops};
+        await writeTextAtomic(memoPath, JSON.stringify(memo)).catch(
+          () => false,
+        );
+      };
+      // 1.6: Voxtral looped: the text is cut there and the rest of the
+      // audio heard once again
+      const bad = findLoop(tr.segments, part.seconds);
+      if (bad !== null) {
+        const at = Math.max(0, Math.floor(tr.segments[bad].start));
+        await journal(
+          `  part ${k + 1}: Voxtral repeated itself from ${clock(
+            offset + at,
+          )} ("${tr.segments[bad].text.slice(0, 40)}"): heard again from there`,
+          true,
+        ).catch(() => undefined);
+        // the cut answer is kept first: it is paid, never asked again
+        tr = cutTranscription(tr, bad);
+        partLoops.push(clock(offset + at));
+        await keep();
+        const tail = `${priv}/audio/${rec.stem}_tail.aac`;
+        const cut =
+          part.seconds - at >= 5 && ext(part.path) === 'aac'
+            ? await mod()
+                ?.cutAdts?.(part.path, tail, at)
+                .catch(() => null)
+            : null;
+        if (cut?.success === true) {
+          temp.push(tail);
+          // a failure here keeps the cut text, with its warning
+          let again = await hear(
+            tail,
+            cut.seconds ?? 0,
+            `part ${k + 1} end`,
+          ).catch(async e => {
+            await journal(
+              `  part ${k + 1} end: not heard again (${(e as Error).message})`,
+              true,
+            ).catch(() => undefined);
+            return null;
+          });
+          if (again !== null) {
+            partLoops.length = 0; // heard again: nothing missing there…
+            const bad2 = findLoop(again.segments, cut.seconds ?? 0);
+            if (bad2 !== null) {
+              // …unless it loops again
+              partLoops.push(
+                clock(offset + at + (again.segments[bad2]?.start ?? 0)),
+              );
+              again = cutTranscription(again, bad2);
+            }
+            tr = joinTail(tr, again, at);
+          }
+        } else if (part.seconds - at < 5) {
+          partLoops.length = 0; // a loop in the last seconds: nothing lost
+        }
       }
-      if (res.success !== true) {
-        throw new Error(`no answer from Mistral (${res.message ?? res.code})`);
-      }
-      const tr = res.status === 200 ? parseTranscription(res.body ?? '') : null;
-      if (tr === null) {
-        throw new Error(errorText(res.status ?? 0, res.body ?? ''));
-      }
-      await journal(
-        `  part ${k + 1}: ${Math.round(part.seconds)} s sent, ${Math.round(
-          tr.seconds ?? 0,
-        )} s billed, answer in ${secs(res.ms ?? 0)} · ${tr.text.length} chars`,
-      ).catch(() => undefined);
+      await keep();
+      loops.push(...partLoops);
       answers.push({tr, offset});
       offset += part.seconds;
-      memo.parts[String(k)] = {s: part.seconds, tr};
-      await writeTextAtomic(memoPath, JSON.stringify(memo)).catch(() => false);
     }
   } finally {
     for (const t of temp) {
@@ -528,12 +614,27 @@ export const transcribeRec = async (
   }
   const tr = stitchParts(answers);
   if (tr.text.trim() === '') {
-    throw new Error('Voxtral returned no text');
+    // 1.6.1: nothing heard (a silent or very short recording): never sent
+    // again, so never paid again
+    await updateAudioState(st => {
+      st.recs[rec.id] = {
+        ...rec,
+        state: 'done',
+        silent: true,
+        doneAt: Date.now(),
+      };
+    });
+    await mod()
+      ?.deleteFile?.(memoPath)
+      .catch(() => null);
+    throw new SilentError();
   }
   // A part cut short by Voxtral bills less than it lasts.
   const real = parts.reduce((n, x) => n + x.seconds, 0);
   const warn =
-    tr.seconds !== null && real > 0 && real - tr.seconds > 60
+    loops.length > 0
+      ? `Voxtral repeated itself: text missing from ${loops.join(', ')}`
+      : tr.seconds !== null && real > 0 && real - tr.seconds > 60
       ? `Voxtral billed ${Math.round(tr.seconds / 60)} min of ${Math.round(
           real / 60,
         )}: the end may be missing`
@@ -564,9 +665,12 @@ export const transcribeRec = async (
   });
   // 1.3: the data kept first (the search reads it; the .md is built from it)
   await saveAudioData(data);
+  // 1.6: the only stamped page near its start is linked by itself
+  const startMs = recStart(rec);
   // 1.5: the topics call also runs when a note is linked, whatever the
   // headings mode: the note feeds the overview and the speakers' names
-  const linked = (await audioLink(rec.stem)) !== null;
+  const linked =
+    (await linkByItself(s, rec.stem, startMs).catch(() => null)) !== null;
   if (s.audioHeadings === 'topics' || linked) {
     say(
       linked
@@ -579,7 +683,7 @@ export const transcribeRec = async (
       await journal(
         `  no topics (${
           (e as Error).message
-        }): headings by time; ask again in Settings → Audio → Build the .md`,
+        }): headings by time; ask again in Settings → Page layout (.md)`,
       ).catch(() => undefined);
     }
   }
@@ -632,14 +736,28 @@ export const transcribeRec = async (
     .catch(() => null);
   await journal(
     `  done in ${secs(Date.now() - t0)} → ${md}${
-      usd !== null ? ` · ≈ ${usd.toFixed(3)} $` : ''
+      usd !== null ? ` · ≈ ${(usd * EUR_PER_USD).toFixed(3)} €` : ''
     }${deleted > 0 ? ` · ${deleted} source file(s) deleted` : ''}${
       warn ? ` · ⚠ ${warn}` : ''
     }`,
     true,
   ).catch(() => undefined);
+  // a note to choose matters more than a loop (the report says both)
+  if (
+    loops.length > 0 &&
+    (await readAudioState()).checks?.[rec.stem] === undefined
+  ) {
+    await setAudioCheck(rec.stem, 'loop').catch(() => undefined);
+  }
   return {md, seconds: real, usd, warn};
 };
+
+// 1.6.1: Voxtral heard nothing in a recording (it is not sent again).
+export class SilentError extends Error {
+  constructor() {
+    super('nothing heard');
+  }
+}
 
 export const markFailed = (rec: AudioRec, error: string): Promise<unknown> =>
   updateAudioState(st => {
@@ -657,6 +775,7 @@ export const unprepare = async (rec: AudioRec): Promise<void> => {
   // the state first (it can fail: the audio is then still there)
   await updateAudioState(st => {
     delete st.recs[rec.id];
+    delete st.checks?.[rec.stem];
   });
   for (const p of new Set([
     rec.kept,
@@ -672,6 +791,92 @@ export const unprepare = async (rec: AudioRec): Promise<void> => {
   await journal(`=== Audio · ${rec.stem}: preparation undone`).catch(
     () => undefined,
   );
+};
+
+// When a recording began: its DJI name, else its last file's date (when it
+// was closed, at the END) minus its length.
+export const recStart = (r: AudioRec): number | null => {
+  const last = r.sources[r.sources.length - 1];
+  return (
+    r.start ??
+    (last !== undefined && last.mtime > 0
+      ? last.mtime - (r.seconds ?? 0) * 1000
+      : null)
+  );
+};
+
+// 1.6: a transcript deleted from the reader, everywhere: its .md in
+// Note/Audio, its copy in the export, its full copy and its data in the
+// plugin (so the search no longer finds it), its link. 'forever': the
+// recording stays known, never sent again; its .aac on the SD card goes too
+// when asked. 'again': its .aac is kept and the next Do all transcribes it.
+export const deleteTranscript = async (
+  s: Settings,
+  stem: string,
+  how: 'forever' | 'again',
+  withAudio = false,
+): Promise<void> => {
+  const st = await readAudioState();
+  const rec = Object.values(st.recs).find(r => r.stem === stem);
+  if (rec === undefined || rec.md === undefined) {
+    throw new Error('this recording is not known');
+  }
+  if (how === 'again') {
+    const ex = await mod()
+      ?.fileExists?.(rec.upload)
+      .catch(() => null);
+    if (ex?.exists !== true) {
+      throw new Error('its audio is gone: it cannot be transcribed again');
+    }
+    withAudio = false;
+  }
+  const md = rec.md;
+  // no place recorded: written before 1.7, in Notes/Audio
+  const copy = st.copies?.[stem] ?? audioExportCopy(s, md);
+  const files = [
+    md,
+    copy,
+    await fullPath(md),
+    await audioDataPath(stem),
+    ...(withAudio && rec.kept !== null && rec.kept.includes(`/${SD_AUDIO}/`)
+      ? [rec.kept]
+      : []),
+  ];
+  // the state first: should a file stay, nothing points to it any more
+  await updateAudioState(a => {
+    a.recs[rec.id] =
+      how === 'again'
+        ? {...rec, state: 'prepared', md: undefined, doneAt: undefined}
+        : {
+            ...rec,
+            md: undefined,
+            deleted: true,
+            ...(withAudio ? {kept: null} : {}),
+          };
+    delete a.links?.[stem];
+    delete a.checks?.[stem];
+    delete a.copies?.[stem];
+  });
+  for (const f of files) {
+    if (f !== null) {
+      await mod()
+        ?.deleteFile?.(f)
+        .catch(() => null);
+    }
+  }
+  reloadAudioTexts();
+  // the PC copy deletes it too (the change package)
+  await packageDeleted(s, 'Transcript deleted', [copy]);
+  await journal(
+    `=== Audio · ${stem}: transcript deleted${
+      how === 'again'
+        ? ', transcribed again by the next Do all'
+        : withAudio
+        ? ' (and its .aac)'
+        : ''
+    }`,
+    true,
+  ).catch(() => undefined);
 };
 
 export const preparedRecs = async (): Promise<AudioRec[]> =>

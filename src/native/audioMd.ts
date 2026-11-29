@@ -13,6 +13,11 @@ import {
 import {buildMd} from './mdRules';
 import {journal} from './journal';
 import {audioLink, notePageText} from './noteLinks';
+import {transcriptFile} from './reader';
+import {readAudioState, updateAudioState, type AudioLink} from './audioStore';
+import {addToPackage, inPackageRun, noteChanges} from './changePackage';
+import {overlayModule} from './overlayModule';
+import {dirname} from '../core/util/docPath';
 import {noteName} from '../core/export/naming';
 import {exportDirOf} from '../core/export/layout';
 import type {AudioData} from '../core/audio/audioData';
@@ -34,23 +39,41 @@ export const audioTextDir = async (): Promise<string | null> => {
   const d = await pluginDir();
   return d === null ? null : `${d}/audiotext`;
 };
-// The export's copy of a recording's transcript.
-export const audioExportCopy = (s: Settings, md: string): string =>
-  `${exportDirOf(s.folder, md)}/${md.slice(md.lastIndexOf('/') + 1)}`;
+// The export's copy of a recording's transcript. 1.7: linked to a page of a
+// note (not private), it sits in that note's folder, next to its
+// _Mistral.md ("Weekly team_2026-11-25_1430_Voxtral.md"), so it goes where
+// the note goes (the PC copy of Notes/Pro); else in Notes/Audio/.
+export const audioExportCopy = (
+  s: Settings,
+  md: string,
+  link: AudioLink | null = null,
+): string =>
+  link !== null && !isExcluded(link.note, s.excluded)
+    ? `${dirname(transcriptFile(s, link.note))}/${noteName(link.note)}_${stemOf(
+        md,
+      )}_Voxtral.md`
+    : `${exportDirOf(s.folder, md)}/${md.slice(md.lastIndexOf('/') + 1)}`;
+
+// Where the export's copy is now (its link read).
+export const audioExportCopyOf = async (
+  s: Settings,
+  md: string,
+): Promise<string> =>
+  audioExportCopy(s, md, await audioLink(stemOf(md)).catch(() => null));
 
 export type {AudioData};
 
-const dataPath = async (stem: string): Promise<string | null> => {
+export const audioDataPath = async (stem: string): Promise<string | null> => {
   const d = await audioTextDir();
   return d === null ? null : `${d}/${stem}.json`;
 };
-const stemOf = (md: string): string =>
+export const stemOf = (md: string): string =>
   md.slice(md.lastIndexOf('/') + 1).replace(/_Voxtral\.md$/, '');
 
 export const readAudioData = async (
   stem: string,
 ): Promise<AudioData | null> => {
-  const p = await dataPath(stem);
+  const p = await audioDataPath(stem);
   try {
     const o = JSON.parse(
       (p !== null ? await readTextFileUtf8(p) : null) ?? 'null',
@@ -64,7 +87,7 @@ export const readAudioData = async (
 };
 
 export const saveAudioData = async (data: AudioData): Promise<boolean> => {
-  const p = await dataPath(stemOf(data.md));
+  const p = await audioDataPath(stemOf(data.md));
   if (p === null) {
     return false;
   }
@@ -107,11 +130,47 @@ const trOf = (d: AudioData): Transcription => ({
 });
 
 // The .md of a recording, from its data, as the settings want it.
+// The front matter's `note:` line set to `note` (or taken out).
+const withNoteLine = (md: string, note: string | undefined): string => {
+  const lines = md.split('\n');
+  const end = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
+  if (end < 0) {
+    return md;
+  }
+  const head = lines.slice(1, end).filter(l => !/^note:/.test(l));
+  if (note !== undefined) {
+    const at = head.findIndex(l => /^recorded:/.test(l));
+    head.splice(
+      at >= 0 ? at + 1 : head.length,
+      0,
+      `note: "${note.replace(/"/g, "'")}"`,
+    );
+  }
+  return ['---', ...head, ...lines.slice(end)].join('\n');
+};
+
+// 1.6: the linked page, for the .md's header ("Weekly team · p. 3"); never
+// a private note's name.
+const linkedNote = async (
+  s: Settings,
+  d: AudioData,
+): Promise<string | undefined> => {
+  const l = await audioLink(stemOf(d.md)).catch(() => null);
+  return l === null || isExcluded(l.note, s.excluded)
+    ? undefined
+    : `${noteName(l.note)} · p. ${l.notePage + 1}`;
+};
+
 export const audioMdText = async (
   s: Settings,
   d: AudioData,
   keep = true, // false: an example, nothing written
 ): Promise<string> => {
+  if (d.edited !== undefined) {
+    // corrected by hand: never built again; only its header follows the
+    // link (another note, none, a note made private)
+    return withNoteLine(d.edited, await linkedNote(s, d));
+  }
   const doc = d.doc;
   const full = transcriptMd({
     name: d.title,
@@ -126,7 +185,9 @@ export const audioMdText = async (
     headings: s.audioHeadings,
     topics: d.topics,
     overview: d.overview,
-    speakers: d.speakersOk === true ? d.speakers : undefined,
+    // 1.6: Mistral's names are shown as they are (no confirmation)
+    speakers: d.speakers,
+    note: await linkedNote(s, d),
   });
   return buildMd(s, 'audio', d.md, full, keep);
 };
@@ -137,13 +198,43 @@ export const writeAudioMd = async (
   d: AudioData,
 ): Promise<string> => {
   const text = await audioMdText(s, d);
-  const copy = audioExportCopy(s, d.md);
+  const stem = stemOf(d.md);
+  const copy = await audioExportCopyOf(s, d.md);
+  // where it was: recorded since 1.7; before, in Notes/Audio (if there);
+  // a new recording: nowhere yet
+  const old = audioExportCopy(s, d.md);
+  const known = (await readAudioState().catch(() => null))?.copies?.[stem];
+  const prev =
+    known ??
+    ((
+      await overlayModule()
+        ?.fileExists?.(old)
+        .catch(() => null)
+    )?.exists === true
+      ? old
+      : copy);
   if (!(await writeTextAtomic(d.md, text))) {
     throw new Error(`could not write ${d.md}`);
   }
   if (!(await writeTextAtomic(copy, text))) {
     throw new Error(`could not write ${copy}`);
   }
+  // 1.7: moved (linked to another note, or no more): the old copy goes,
+  // here and, through the change package, on the PC
+  const moved = prev !== copy;
+  if (moved) {
+    await overlayModule()
+      ?.deleteFile?.(prev)
+      .catch(() => null);
+  }
+  if (inPackageRun()) {
+    noteChanges(moved ? [prev] : [], []);
+  } else if (s.changes) {
+    await addToPackage(s, 'Recording updated', [copy], moved ? [prev] : []);
+  }
+  await updateAudioState(a => {
+    a.copies = {...(a.copies ?? {}), [stem]: copy};
+  });
   return text;
 };
 
@@ -232,8 +323,10 @@ export const askTopics = async (
     ...d,
     topics: got.topics,
     overview: got.overview,
-    ...(got.speakers !== undefined
-      ? {speakers: got.speakers, speakersOk: false} // the user confirms in the list
+    // names the user gave (renamed in the reader) are never replaced
+    ...(got.speakers !== undefined && d.speakersOk !== true
+      ? // Mistral's guess: shown in the .md, never sent back as a fact
+        {speakers: got.speakers, speakersOk: false}
       : {}),
   };
   await saveAudioData(data);

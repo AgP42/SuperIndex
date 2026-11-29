@@ -74,7 +74,7 @@ export const buildExportIndex = (
   );
   out.push('How to use it:', '');
   out.push(
-    '- **One folder per notebook**, inside folders that mirror the tablet: `EXPORT_FULL/Notes/Pro/Clients/Réunion/` holds `Réunion_Mistral.md` and the page images in `pages/` (`Réunion_p012.png` = page 12). The files listed below are the current ones; any other file of that notebook is older: ignore it.',
+    '- **One folder per notebook**, inside folders that mirror the tablet: `…/Clients/Meeting/` holds `Meeting_Mistral.md`, the page images in `pages/` (`Meeting_p012.png` = page 12), and the transcripts of the meetings recorded while it was written (`Meeting_<date>_<time>_Voxtral.md`). The files listed below are the current ones; any other file of that notebook is older: ignore it.',
   );
   out.push(
     "- `<Notebook>_SupernoteOCR.txt`, when present, is the tablet's own rougher recognition: a second opinion only.",

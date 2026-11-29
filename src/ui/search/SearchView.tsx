@@ -3,6 +3,14 @@
 // screen, and the full window — field, results (names, then transcribed
 // text), Deep search. A file name opens the file and folds back to the bar;
 // a text result opens the reader at its page (SuperIndex 1.0).
+import {deleteTranscript} from '../../native/audio';
+import {stemOf} from '../../native/audioMd';
+import {
+  audioSpeakers,
+  editAudioSection,
+  editNoteSection,
+  renameAudioSpeakers,
+} from '../../native/edits';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {FlatList, Text, TextInput, TouchableOpacity, View} from 'react-native';
 import {C, useSizes} from '../theme';
@@ -42,7 +50,7 @@ import {isPdfName, stripDocExt} from '../../core/util/docPath';
 import {fileDocKind} from '../../core/docs/docs';
 
 export const GRAMMAR =
-  'word · "phrase" · =whole · a|b · !not · n:note · f:folder';
+  'word · "phrase" · =whole · a|b · !not · n:note · f:folder · d:2026-11-21 (or 21/11, 2026-11, today, week…)';
 
 // Where the file browser starts (its volumes are offered as chips).
 const BROWSE_START = '/storage/emulated/0';
@@ -678,6 +686,26 @@ function SearchViewInner(props: {
           setReading(null);
           setTyped(query);
         }}
+        onDelete={
+          r.audio
+            ? (how, withAac) =>
+                deleteTranscript(s, stemOf(r.path), how, withAac)
+            : undefined
+        }
+        // 1.7: a recording's transcript, or a note's Mistral transcript,
+        // corrected here
+        onEdit={
+          r.audio
+            ? (title, nth, body) =>
+                editAudioSection(s, r.path, title, nth, body)
+            : r.kind === undefined && r.doc.source === 'mistral'
+            ? (title, _nth, body) => editNoteSection(s, r.path, title, body)
+            : undefined
+        }
+        speakers={r.audio ? () => audioSpeakers(stemOf(r.path)) : undefined}
+        onSpeakers={
+          r.audio ? names => renameAudioSpeakers(s, r.path, names) : undefined
+        }
         onOpenNote={
           r.audio || r.kind !== undefined
             ? undefined
@@ -845,6 +873,39 @@ function SearchViewInner(props: {
         />
       ) : (
         <View style={{flex: 1, borderTopWidth: 1, borderColor: C.line}}>
+          {/* 1.11: the pages created then (add words to narrow) */}
+          <View
+            style={{
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              gap: 8,
+              paddingHorizontal: z.pad,
+              paddingTop: z.gap,
+            }}>
+            {(
+              [
+                ['Today', 'd:today'],
+                ['Yesterday', 'd:yesterday'],
+                ['7 days', 'd:week'],
+                ['30 days', 'd:month'],
+              ] as const
+            ).map(([label, v]) => (
+              <TouchableOpacity
+                key={v}
+                onPress={() => setQuery(`${v} `)}
+                accessibilityLabel={`Pages created: ${label}`}
+                style={{
+                  minHeight: z.touch,
+                  paddingHorizontal: z.pad,
+                  borderWidth: 2,
+                  borderColor: C.line,
+                  borderRadius: z.radius,
+                  justifyContent: 'center',
+                }}>
+                <Text style={{fontSize: z.font, color: C.fg}}>📅 {label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
           {s.searchHistory.length > 0 && (
             <Text
               style={{

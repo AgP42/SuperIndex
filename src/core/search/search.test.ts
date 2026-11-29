@@ -144,3 +144,44 @@ describe('review fixes (v0.7)', () => {
     ]);
   });
 });
+
+describe('search by date (1.11)', () => {
+  const {parseQuery} = require('./query');
+  const {searchText, searchNames, foldKeep} = require('./search');
+  const page = (key: string, p: number, text: string) => ({
+    key,
+    p,
+    text,
+    folded: foldKeep(text),
+  });
+  const docs = [
+    {
+      path: '/n/Weekly.note',
+      pages: [
+        page('P20261121142036@1', 0, 'budget review'),
+        page('P20261122090000@2', 1, 'travel plan'),
+      ],
+    },
+    {
+      path: '/a/2026-11-21_1430_Voxtral.md',
+      audio: true,
+      pages: [page('x', 0, 'hello budget')],
+    },
+  ];
+  it('lists the pages created that day, alone or with words', () => {
+    const all = searchText(parseQuery('d:2026-11-21'), docs);
+    expect(all.total).toBe(2);
+    expect(all.groups[0].hits[0].snippet[0].s).toMatch(
+      /^2026-11-2\d \d\d:\d\d · $/,
+    );
+    expect(searchText(parseQuery('d:2026-11-21 travel'), docs).total).toBe(0);
+    expect(searchText(parseQuery('d:2026-11 travel'), docs).total).toBe(1);
+    expect(
+      searchNames(
+        parseQuery('d:2026-11-21'),
+        [{path: '/n/x', dir: false}],
+        (x: string) => x,
+      ),
+    ).toEqual([]);
+  });
+});

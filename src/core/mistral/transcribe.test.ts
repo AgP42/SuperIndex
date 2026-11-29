@@ -85,10 +85,10 @@ describe('answers and files', () => {
     expect(md).toContain('exported_at: 2026-11-16\nimages_folder: pages\n---');
     expect(md).toContain('\n# Réunion\n\n> This Mistral transcript');
     expect(md).toContain(
-      '## Page 1\n\n<!-- source-image: pages/Réunion_p001.png -->\n\n### Titre\n- **un** point',
+      '## Page 1\n\n<!-- source-image: -->\n![[pages/Réunion_p001.png|400]]\n\n### Titre\n- **un** point',
     );
     expect(md).toContain(
-      '## Page 2\n\n<!-- source-image: pages/Réunion_p002.png -->\n\n(blank page)',
+      '## Page 2\n\n<!-- source-image: -->\n![[pages/Réunion_p002.png|400]]\n\n(blank page)',
     );
     expect(md).toContain('could not read this page (HTTP 429)');
   });
@@ -181,5 +181,31 @@ describe('pages kept across models (v0.5.7)', () => {
     expect(otherModelKeys(cache, 'P1@a', 'mistral-medium-latest')).toEqual([
       'P1@a|ministral-14b-2512',
     ]);
+  });
+});
+
+describe('stars and keywords (1.10)', () => {
+  const pages = [
+    {page0: 0, kind: 'text' as const, md: 'one'},
+    {page0: 1, kind: 'text' as const, md: 'two'},
+    {page0: 2, kind: 'text' as const, md: 'three'},
+  ];
+  it('lists them in the front matter and on their pages', () => {
+    const md = composeMistralMd('Project', 'M', pages, 3, {
+      exportedAt: 'x',
+      stars: [0, 2],
+      created: (p: number) => (p === 0 ? '2026-11-21 14:20' : undefined),
+      keywords: [
+        {p: 0, t: 'budget'},
+        {p: 2, t: 'Cairo "metro"'},
+        {p: 0, t: 'ENR'},
+      ],
+    });
+    expect(md).toContain('starred_pages: [1, 3]\n');
+    expect(md).toContain('keywords: ["budget", "Cairo \\"metro\\"", "ENR"]\n');
+    expect(md).toContain(
+      '## Page 1\n\n> Page created 2026-11-21 14:20 · ⭐ Starred page · Keywords: budget, ENR\n',
+    );
+    expect(md).not.toContain('## Page 2\n\n>');
   });
 });

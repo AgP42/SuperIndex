@@ -274,7 +274,8 @@ export const nativeFileFetch =
 // before resolving the page's current place).
 export type NoteCache = {
   path: string;
-  pages: Record<string, {md: string; at: number; p?: number}>;
+  // orig (1.7): Mistral's own reading, kept when the user corrected the page
+  pages: Record<string, {md: string; at: number; p?: number; orig?: string}>;
   // 1.3.12: pages (ink + model) whose answer was cut at the token limit,
   // and how many times: after 2, the page is not sent (and billed) again
   cut?: Record<string, number>;

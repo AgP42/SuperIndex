@@ -4,7 +4,7 @@ import {FileUtils} from 'sn-plugin-lib';
 import {listDirNative, readTextFileUtf8, writeTextAtomic} from './fs';
 import {overlayModule} from './overlayModule';
 import {ensureDeletePermission} from './permissions';
-import {OLD_USER_DIR, readSettings, type Settings} from './settings';
+import {OLD_USER_DIR, readSettings} from './settings';
 import {README_NAME, copilotReadme} from '../core/export/readme';
 import {
   makeNameParser,
@@ -19,22 +19,12 @@ import {log, logAlways, warn} from '../core/util/log';
 const TAG = '[SuperIndex.folder]';
 const MAX_DEPTH = 8;
 
+// 1.7: in EXPORT_FULL (every export also rewrites it when its text changed)
 export const writeReadme = async (): Promise<string | null> => {
   const s = await readSettings();
-  const path = `${s.folder}/${README_NAME}`;
+  const path = `${exportPaths(s.folder).full}/${README_NAME}`;
   const ok = await writeTextAtomic(path, copilotReadme(s));
   return ok ? path : null;
-};
-
-// v0.5.1: after every export, so the README always describes what the
-// folder holds; written only when its text changed (it has no date).
-export const writeReadmeIfChanged = async (s: Settings): Promise<boolean> => {
-  const path = `${s.folder}/${README_NAME}`;
-  const text = copilotReadme(s);
-  if ((await readTextFileUtf8(path).catch(() => null)) === text) {
-    return true;
-  }
-  return writeTextAtomic(path, text);
 };
 
 // SuperExport's file name template, from its backup; its default otherwise.

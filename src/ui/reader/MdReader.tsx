@@ -3,17 +3,27 @@
 // a search found, the searched words in bold and underlined. ▲ ▼ turn a
 // screen at a time (no scrolling animation on e-ink).
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {ScrollView, Text, TouchableOpacity, View} from 'react-native';
+import {
+  ScrollView,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import {C, useSizes} from '../theme';
+import {Check} from '../kit';
 import {
   blocksToPlain,
   headings,
   inlineRuns,
   parseMd,
+  sectionAt,
+  sectionBody,
   sectionOf,
   type Block,
 } from '../../core/text/mdBlocks';
 import {copyText} from '../../native/noteInsert';
+import {panelKeyboard} from '../../native/panelWindow';
 import {markAll, type Segment} from '../../core/search/search';
 import type {Query} from '../../core/search/query';
 
@@ -27,9 +37,31 @@ export function MdReader(props: {
   onBack: () => void;
   backLabel: string;
   onOpenNote?: () => void; // open the note itself at this page
+  // 1.6: a recording's transcript can be deleted everywhere (and its .aac)
+  onDelete?: (how: 'forever' | 'again', withAudio: boolean) => Promise<void>;
+  // 1.7: a "## " section corrected (title, which one of that name, its new
+  // text): saved everywhere, the new .md back
+  onEdit?: (title: string, nth: number, body: string) => Promise<string>;
+  // 1.7: a recording's speakers, and renaming them everywhere
+  speakers?: () => Promise<Array<{id: string; name: string}>>;
+  onSpeakers?: (names: Record<string, string>) => Promise<string>;
 }): React.JSX.Element {
   const z = useSizes();
-  const doc = useMemo(() => parseMd(props.md), [props.md]);
+  // 1.7: what is shown, the corrections included
+  const [mdText, setMdText] = useState(props.md);
+  useEffect(() => setMdText(props.md), [props.md]);
+  const doc = useMemo(() => parseMd(mdText), [mdText]);
+  const [editing, setEditing] = useState<{
+    title: string;
+    nth: number;
+    body: string;
+  } | null>(null);
+  const [spk, setSpk] = useState<Array<{id: string; name: string}> | null>(
+    null,
+  );
+  const [spkNew, setSpkNew] = useState<Record<string, string>>({});
+  const [editMsg, setEditMsg] = useState('');
+  const saving = useRef(false);
   const scroll = useRef<ScrollView>(null);
   const tops = useRef(new Map<number, number>());
   const [height, setHeight] = useState(0);
@@ -143,9 +175,25 @@ export function MdReader(props: {
   // 1.3: Copy the section shown at the top of the screen
   const [showAct, setShowAct] = useState(false);
   const [actMsg, setActMsg] = useState('');
-  const here = (): {title: string; text: string} => {
-    // the last heading drawn above the top of the screen; none (the top of
-    // what is drawn): the first section drawn — never the whole document
+  const [delAsk, setDelAsk] = useState(false);
+  const [delAac, setDelAac] = useState(false);
+  const deleting = useRef(false);
+  const del = (how: 'forever' | 'again'): void => {
+    if (props.onDelete === undefined || deleting.current) {
+      return;
+    }
+    deleting.current = true;
+    props
+      .onDelete(how, delAac)
+      .then(props.onBack)
+      .catch(e => setActMsg(`Not deleted: ${(e as Error).message}`))
+      .finally(() => {
+        deleting.current = false;
+      });
+  };
+  // the block at the top of the screen: the last heading drawn above it;
+  // none (the top of what is drawn): the first section drawn
+  const topFrom = (): number => {
     let at = -1;
     let first = -1;
     for (const [i, top] of heads.current) {
@@ -169,7 +217,73 @@ export function MdReader(props: {
         from = next;
       }
     }
-    const sec = sectionOf(doc, from);
+    return from;
+  };
+  // 1.7: correct the section at the top of the screen
+  const startEdit = (): void => {
+    setEditMsg('');
+    const sec = sectionAt(doc, topFrom());
+    const body = sec === null ? null : sectionBody(mdText, sec.title, sec.nth);
+    if (sec === null || body === null) {
+      setEditMsg('Scroll to a section (a page, a time) to correct it.');
+      return;
+    }
+    panelKeyboard(true);
+    setEditing({title: sec.title, nth: sec.nth, body});
+  };
+  const endEdit = (): void => {
+    panelKeyboard(false);
+    setEditing(null);
+  };
+  const saveEdit = (): void => {
+    if (editing === null || props.onEdit === undefined || saving.current) {
+      return;
+    }
+    saving.current = true;
+    setEditMsg('Saving…');
+    props
+      .onEdit(editing.title, editing.nth, editing.body)
+      .then(md => {
+        setMdText(md);
+        setEditMsg('Saved everywhere.');
+        endEdit();
+      })
+      .catch(e => setEditMsg(`Not saved: ${(e as Error).message}`))
+      .finally(() => {
+        saving.current = false;
+      });
+  };
+  const openSpeakers = (): void => {
+    setEditMsg('');
+    props
+      .speakers?.()
+      .then(l => {
+        setSpkNew({});
+        setSpk(l);
+        panelKeyboard(true);
+      })
+      .catch(e => setEditMsg(`Could not read them: ${(e as Error).message}`));
+  };
+  const saveSpeakers = (): void => {
+    if (props.onSpeakers === undefined || saving.current) {
+      return;
+    }
+    saving.current = true;
+    props
+      .onSpeakers(spkNew)
+      .then(md => {
+        setMdText(md);
+        setSpk(null);
+        panelKeyboard(false);
+        setEditMsg('Speakers renamed everywhere.');
+      })
+      .catch(e => setEditMsg(`Not saved: ${(e as Error).message}`))
+      .finally(() => {
+        saving.current = false;
+      });
+  };
+  const here = (): {title: string; text: string} => {
+    const sec = sectionOf(doc, topFrom());
     return {
       title: inlineRuns(sec.title)
         .map(r => r.s)
@@ -498,6 +612,44 @@ export function MdReader(props: {
     </TouchableOpacity>
   );
 
+  if (editing !== null) {
+    return (
+      <View style={{flex: 1}}>
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            paddingHorizontal: z.pad,
+            paddingVertical: 6,
+            borderBottomWidth: 1,
+            borderColor: C.line,
+          }}>
+          {btn('Cancel', endEdit, 'Cancel the correction')}
+          <Text
+            style={{flex: 1, fontSize: z.small, color: C.dim}}
+            numberOfLines={1}>
+            {`Correcting: ${editing.title}${editMsg ? ` · ${editMsg}` : ''}`}
+          </Text>
+          {btn('Save', saveEdit, 'Save the correction everywhere')}
+        </View>
+        <TextInput
+          value={editing.body}
+          onChangeText={body => setEditing(e => (e ? {...e, body} : e))}
+          multiline
+          autoFocus
+          textAlignVertical="top"
+          style={{
+            flex: 1,
+            padding: z.pad,
+            fontSize: z.font,
+            color: C.fg,
+          }}
+        />
+      </View>
+    );
+  }
+
   return (
     <View style={{flex: 1}}>
       <View
@@ -574,6 +726,133 @@ export function MdReader(props: {
             {actMsg ||
               'The section at the top of the screen (a page, a chapter, a time), or the whole file. Paste it with a long press.'}
           </Text>
+          {(props.onEdit !== undefined || props.speakers !== undefined) && (
+            <View
+              style={{
+                marginTop: 8,
+                paddingTop: 6,
+                borderTopWidth: 1,
+                borderColor: C.faint,
+                gap: 4,
+              }}>
+              <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 6}}>
+                {props.onEdit !== undefined &&
+                  btn(
+                    'Correct this section',
+                    startEdit,
+                    'Correct the section at the top of the screen',
+                  )}
+                {props.speakers !== undefined &&
+                  btn('Speakers', openSpeakers, 'Rename the speakers')}
+              </View>
+              {editMsg !== '' && (
+                <Text style={{fontSize: z.small, color: C.fg}}>{editMsg}</Text>
+              )}
+              {spk !== null && (
+                <View style={{gap: 4}}>
+                  {spk.length === 0 && (
+                    <Text style={{fontSize: z.small, color: C.dim}}>
+                      No speakers told apart in this recording.
+                    </Text>
+                  )}
+                  {spk.map(x => (
+                    <View
+                      key={x.id}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}>
+                      <Text
+                        style={{width: 120, fontSize: z.small, color: C.dim}}
+                        numberOfLines={1}>
+                        {x.name} →
+                      </Text>
+                      <TextInput
+                        value={spkNew[x.id] ?? x.name}
+                        onChangeText={v => setSpkNew(n => ({...n, [x.id]: v}))}
+                        style={{
+                          flex: 1,
+                          borderWidth: 1.5,
+                          borderColor: C.line,
+                          borderRadius: 4,
+                          paddingHorizontal: 8,
+                          paddingVertical: 4,
+                          fontSize: z.font,
+                          color: C.fg,
+                        }}
+                      />
+                    </View>
+                  ))}
+                  {spk.length > 0 && (
+                    <View style={{flexDirection: 'row', gap: 6}}>
+                      {btn(
+                        'Cancel',
+                        () => {
+                          setSpk(null);
+                          panelKeyboard(false);
+                        },
+                        'Cancel',
+                      )}
+                      {btn(
+                        'Rename everywhere',
+                        saveSpeakers,
+                        'Rename these speakers everywhere',
+                      )}
+                    </View>
+                  )}
+                </View>
+              )}
+            </View>
+          )}
+          {props.onDelete !== undefined && (
+            <View
+              style={{
+                marginTop: 8,
+                paddingTop: 6,
+                borderTopWidth: 1,
+                borderColor: C.faint,
+                gap: 4,
+              }}>
+              {!delAsk ? (
+                <View style={{flexDirection: 'row'}}>
+                  {btn(
+                    'Delete this transcript…',
+                    () => setDelAsk(true),
+                    'Delete this transcript',
+                  )}
+                </View>
+              ) : (
+                <>
+                  <Text style={{fontSize: z.small, color: C.fg}}>
+                    Delete it from the plugin, Note/Audio, the export and the
+                    search? "Delete for good": the recording is never
+                    transcribed again. "Transcribe again": the next Do all sends
+                    its audio once more.
+                  </Text>
+                  <Check
+                    label="Delete for good: also its .aac on the SD card"
+                    on={delAac}
+                    onPress={() => setDelAac(v => !v)}
+                  />
+                  <View
+                    style={{flexDirection: 'row', flexWrap: 'wrap', gap: 6}}>
+                    {btn('Cancel', () => setDelAsk(false), 'Cancel')}
+                    {btn(
+                      'Delete for good',
+                      () => del('forever'),
+                      'Delete for good',
+                    )}
+                    {btn(
+                      'Transcribe again',
+                      () => del('again'),
+                      'Delete and transcribe again with the next Do all',
+                    )}
+                  </View>
+                </>
+              )}
+            </View>
+          )}
         </View>
       )}
       {showToc && (

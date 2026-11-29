@@ -21,7 +21,7 @@ import {sameTranscript} from '../core/mistral/transcribe';
 import {journal} from './journal';
 import {isRunning} from './exportJob';
 import {beginOwnWork, endOwnWork} from './jobClock';
-import {writeChangePackage} from './changePackage';
+import {resetChanges, setPackageRun, writeChangePackage} from './changePackage';
 
 type Target = {kind: MdKind; md: string; copies: string[]; at: number};
 
@@ -43,14 +43,21 @@ const targets = async (s: Settings, only?: MdKind): Promise<Target[]> => {
     : []) {
     todo.push({kind: 'docs', md: d.md, copies: [], at: d.at});
   }
-  for (const r of only === undefined || only === 'audio'
-    ? Object.values((await readAudioState()).recs)
-    : []) {
+  // read only when the recordings are rebuilt (audio.json unreadable must
+  // not stop a rebuild of the notes)
+  const st =
+    only === undefined || only === 'audio'
+      ? await readAudioState()
+      : {recs: {}, copies: {} as Record<string, string>};
+  for (const r of Object.values(st.recs)) {
     if (r.md !== undefined) {
       todo.push({
         kind: 'audio',
         md: r.md,
-        copies: [audioExportCopy(s, r.md)],
+        // 1.7: the copy where it is now (next to its linked note)
+        copies: [
+          st.copies?.[r.stem] ?? audioExportCopy(s, r.md), // before 1.7
+        ],
         at: r.start ?? 0,
       });
     }
@@ -204,7 +211,7 @@ const rebuildAllNow = async (
   return out;
 };
 
-// The recordings that have no topics yet (Settings → Audio → Build the .md).
+// The recordings that have no topics yet (Settings → Page layout (.md)).
 export const recordingsWithoutTopics = async (
   all = false, // every recording (to ask again with new instructions)
 ): Promise<AudioData[]> => {
@@ -216,7 +223,12 @@ export const recordingsWithoutTopics = async (
     const d = await readAudioData(
       r.md.slice(r.md.lastIndexOf('/') + 1).replace(/_Voxtral\.md$/, ''),
     );
-    if (d !== null && (all || (d.topics ?? []).length === 0)) {
+    // 1.7: a transcript corrected by hand is never rebuilt: no paid call
+    if (
+      d !== null &&
+      d.edited === undefined &&
+      (all || (d.topics ?? []).length === 0)
+    ) {
       out.push(d);
     }
   }
@@ -248,36 +260,50 @@ const topicsForAllNow = async (
   all: boolean,
 ): Promise<{done: number; failed: number; eur: number}> => {
   const out = {done: 0, failed: 0, eur: 0};
+  const t0 = Date.now();
   const list = await recordingsWithoutTopics(all);
-  for (const [i, d0] of list.entries()) {
-    if (stop()) {
-      break;
-    }
-    say(`Mistral is finding the topics · ${i + 1}/${list.length}`);
-    try {
-      let d = d0;
-      if (d.doc === undefined) {
-        const cur = (await readTextFileUtf8(d.md).catch(() => null)) ?? '';
-        const fp = await fullPath(d.md);
-        d = upgradeData(
-          d,
-          (fp !== null ? await readTextFileUtf8(fp).catch(() => null) : null) ??
-            cur,
-        );
-      }
-      const r = await askTopics(s, d);
-      out.eur += r.eur;
-      await writeAudioMd(s, r.data);
-      out.done++;
-    } catch (e) {
-      out.failed++;
-      const why = String((e as Error).message ?? e);
-      await journal(`  ✗ topics of ${d0.title}: ${why}`).catch(() => undefined);
-      // nothing will work for the next ones either
-      if (/no Mistral key|internet access refused/.test(why)) {
+  // 1.7: one package for them all (not one section per recording)
+  resetChanges();
+  setPackageRun(true);
+  try {
+    for (const [i, d0] of list.entries()) {
+      if (stop()) {
         break;
       }
+      say(`Mistral is finding the topics · ${i + 1}/${list.length}`);
+      try {
+        let d = d0;
+        if (d.doc === undefined) {
+          const cur = (await readTextFileUtf8(d.md).catch(() => null)) ?? '';
+          const fp = await fullPath(d.md);
+          d = upgradeData(
+            d,
+            (fp !== null
+              ? await readTextFileUtf8(fp).catch(() => null)
+              : null) ?? cur,
+          );
+        }
+        const r = await askTopics(s, d);
+        out.eur += r.eur;
+        await writeAudioMd(s, r.data);
+        out.done++;
+      } catch (e) {
+        out.failed++;
+        const why = String((e as Error).message ?? e);
+        await journal(`  ✗ topics of ${d0.title}: ${why}`).catch(
+          () => undefined,
+        );
+        // nothing will work for the next ones either
+        if (/no Mistral key|internet access refused/.test(why)) {
+          break;
+        }
+      }
     }
+  } finally {
+    setPackageRun(false);
+  }
+  if (out.done > 0 && s.changes) {
+    await writeChangePackage(s, t0, 'Topics asked again').catch(() => null);
   }
   return out;
 };

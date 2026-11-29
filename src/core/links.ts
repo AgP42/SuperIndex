@@ -5,7 +5,7 @@
 // topics call: the user writes there the meeting's title, participants and
 // agenda.
 
-export type Stamp = {ms: number; hasTime: boolean};
+export type Stamp = {ms: number};
 
 const at = (
   y: number,
@@ -18,7 +18,7 @@ const at = (
     return null;
   }
   const dt = new Date(y, mo - 1, d, h, mi);
-  return Number.isNaN(dt.getTime()) ? null : {ms: dt.getTime(), hasTime: true};
+  return Number.isNaN(dt.getTime()) ? null : {ms: dt.getTime()};
 };
 
 // "2026-11-25 14:32" (a "T" separator too), then the French "25/11/2026 14:32".
@@ -37,6 +37,7 @@ export const parseStamp = (text: string): Stamp | null => {
 export type NoteCandidate = {
   path: string;
   page: number; // 0-based, the stamped page
+  pageId?: string; // its PAGEID, when known (the tablet's reading)
   stampMs: number;
   deltaMin: number; // |stamp - audio start|
 };
@@ -47,7 +48,7 @@ export const matchCandidates = (
   audioStartMs: number | null,
   notes: ReadonlyArray<{
     path: string;
-    pages: ReadonlyArray<{p: number; text: string}>;
+    pages: ReadonlyArray<{p: number; text: string; id?: string}>;
   }>,
   windowMin = 15,
 ): NoteCandidate[] => {
@@ -59,7 +60,7 @@ export const matchCandidates = (
     let best: NoteCandidate | null = null;
     for (const pg of n.pages) {
       const st = parseStamp(pg.text);
-      if (st === null || !st.hasTime) {
+      if (st === null) {
         continue;
       }
       const deltaMin = Math.abs(st.ms - audioStartMs) / 60000;
@@ -67,7 +68,13 @@ export const matchCandidates = (
         deltaMin <= windowMin &&
         (best === null || deltaMin < best.deltaMin)
       ) {
-        best = {path: n.path, page: pg.p, stampMs: st.ms, deltaMin};
+        best = {
+          path: n.path,
+          page: pg.p,
+          ...(pg.id !== undefined ? {pageId: pg.id} : {}),
+          stampMs: st.ms,
+          deltaMin,
+        };
       }
     }
     if (best !== null) {
@@ -92,6 +99,9 @@ export const mdPageText = (
   page0: number,
   maxWords = 1500,
 ): string => {
+  md = md
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^!\[\[[^\]\n]+\]\]\s*$/gm, ''); // the page's image
   const m = new RegExp(`^## Page ${page0 + 1}\\b`, 'm').exec(md);
   if (m === null) {
     return clipWords(md, maxWords); // no page structure: all of it

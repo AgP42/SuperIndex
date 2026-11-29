@@ -1,15 +1,13 @@
-// SuperIndex 1.1.3: the Export tab of the floating window, drawn like the
-// settings' flow but lighter. Five blocks: the two inputs side by side
-// (Notes & documents, Audio), then the export packages, the backups, and a
-// recap with "Do all". Each block runs its own step only; "Do all" chains
-// them (notes, recordings, package, backups).
+// SuperIndex 1.6: the Export tab of the floating window. Set up once in
+// Settings, then one button: the notes and recordings to do (by name), "Do
+// all" with what it should cost, the backups' state, and the recordings
+// that wait for the user.
 import React, {useEffect, useState} from 'react';
 import {Text, View, unstable_batchedUpdates} from 'react-native';
 import {journal} from '../../native/journal';
 import {C, useSizes} from '../theme';
-import {Btn, Chip} from '../kit';
-import {listKeys, pickKeySlot, subscribeKeys} from '../../native/mistralNative';
-import type {KeyView} from '../../core/mistral/keyRing';
+import {Btn} from '../kit';
+import {listKeys, subscribeKeys} from '../../native/mistralNative';
 import {type Settings, workKey} from '../../native/settings';
 import {
   countNewAndModified,
@@ -17,38 +15,31 @@ import {
   type NewAndModified,
 } from '../../native/autoExport';
 import {findRecordings, type Found} from '../../native/audio';
-import {startAudioTranscribe, startBackups} from '../../native/exportJob';
+import {readAudioState} from '../../native/audioStore';
 import {readBackupInfo, type BackupInfo} from '../../native/backup';
 import {readSdCopyInfo, type SdCopyInfo} from '../../native/sdCopy';
 import {readKDriveInfo} from '../../native/kdriveCopy';
 import {getKDriveAuth} from '../../native/kdrive';
-import {listDirNative} from '../../native/fs';
-import {exportPaths} from '../../core/export/layout';
-import {AUDIO_MODELS, audioModelId} from '../../core/audio/voxtral';
+import {
+  AUDIO_MODELS,
+  EUR_PER_USD,
+  audioModelId,
+} from '../../core/audio/voxtral';
+import {modelSpec} from '../../core/mistral/transcribe';
 import {plural} from '../../core/util/text';
 
-const MONTHS = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-];
+const MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+const p2 = (n: number): string => String(n).padStart(2, '0');
 const when = (ms: number): string => {
   const d = new Date(ms);
-  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(
-    d.getHours(),
-  ).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${p2(d.getHours())}:${p2(
+    d.getMinutes(),
+  )}`;
 };
-const shortDir = (p: string): string =>
-  p.replace(/^\/storage\/emulated\/0\/?/, '');
+const minutes = (s: number | null): string =>
+  s === null ? '' : ` · ${Math.max(1, Math.round(s / 60))} min`;
+const MAX_NAMES = 5;
+
 export function ExportHub(props: {
   s: Settings;
   onAudio: () => void; // the recordings' list
@@ -57,23 +48,23 @@ export function ExportHub(props: {
   const {s} = props;
   const [nm, setNm] = useState<NewAndModified | null | 'error'>(null);
   const [audio, setAudio] = useState<Found | null>(null);
+  const [checks, setChecks] = useState(0);
   const [mem, setMem] = useState<BackupInfo | null>(null);
   const [sd, setSd] = useState<SdCopyInfo | null>(null);
   const [kd, setKd] = useState<{auth: boolean; at: number | null} | null>(null);
-  const [lastPkg, setLastPkg] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false); // the looks are in
-  const [ring, setRing] = useState<KeyView | null>(null);
+  const [noKey, setNoKey] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   useEffect(
     () =>
       subscribeKeys(() => {
         listKeys()
-          .then(setRing)
+          .then(r => setNoKey(r !== null && r.slots.every(k => !k)))
           .catch(() => undefined);
       }),
     [],
   );
   // 1.3.10: every look runs at once, the screen is drawn ONCE when all are
-  // in (8 e-ink refreshes before), and their times go to the journal
+  // in, and their times go to the journal
   useEffect(() => {
     let live = true;
     const t0 = Date.now();
@@ -90,6 +81,7 @@ export function ExportHub(props: {
         countNewAndModified().catch(() => 'error' as const),
       ),
       timed('recordings', findRecordings(s)),
+      timed('checks', readAudioState()),
       timed('cache backup', readBackupInfo()),
       timed('SD', readSdCopyInfo()),
       timed(
@@ -99,29 +91,25 @@ export function ExportHub(props: {
           at: i?.at ?? null,
         })),
       ),
-      timed(
-        'packages',
-        listDirNative(exportPaths(s.folder).changes).then(l => {
-          const dirs = (l ?? [])
-            .filter(e => e.isDir)
-            .map(e => e.name)
-            .sort();
-          return dirs[dirs.length - 1] ?? null;
-        }),
-      ),
       listKeys().catch(() => null),
-    ]).then(([n, a, m, sdi, k, pkg, keys]) => {
+    ]).then(([n, a, st, m, sdi, k, keys]) => {
       if (!live) {
         return;
       }
       unstable_batchedUpdates(() => {
         setNm(n ?? 'error');
         setAudio(a);
+        // only recordings still listed (a check of one copied again is old)
+        const known = new Set(
+          [...(a?.prepared ?? []), ...(a?.done ?? [])].map(r => r.stem),
+        );
+        setChecks(
+          Object.keys(st?.checks ?? {}).filter(x => known.has(x)).length,
+        );
         setMem(m);
         setSd(sdi);
         setKd(k);
-        setLastPkg(pkg);
-        setRing(keys);
+        setNoKey(keys !== null && keys.slots.every(x => !x));
         setLoaded(true);
       });
       journal(
@@ -135,305 +123,132 @@ export function ExportHub(props: {
     };
   }, [workKey(s)]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const model = audioModelId(s.audioModel, s.audioCustom);
+  // the recordings Do all will transcribe: the new ones, then those prepared
+  const recs = [
+    ...(audio?.groups ?? []).map(g => ({
+      at: g.start?.getTime() ?? null,
+      seconds: g.seconds,
+    })),
+    ...(audio?.prepared ?? []).map(r => ({at: r.start, seconds: r.seconds})),
+  ];
+  const notes = nm !== null && nm !== 'error' ? nm : null;
+  // what Do all can cost at most, in euros (every page of a changed note is
+  // counted; only the changed ones are sent)
   const usdMin = Object.values(AUDIO_MODELS).find(
-    m => m.id === model,
+    m => m.id === audioModelId(s.audioModel, s.audioCustom),
   )?.usdPerMin;
-  const prepMin =
-    (audio?.prepared ?? []).reduce((n, r) => n + (r.seconds ?? 0), 0) / 60;
-  const usd =
-    usdMin !== undefined && prepMin > 0
-      ? ` (≈ ${(prepMin * usdMin).toFixed(2)} $)`
-      : '';
-  const notesN = nm !== null && nm !== 'error' ? nm.notes : 0;
-  const prepN = audio?.prepared.length ?? 0;
-  const newN = audio?.groups.length ?? 0;
-  const backups = [
-    s.autoCacheBackup && 'cache',
-    s.autoSdCopy && 'SD card',
-    s.autoKDrive && 'kDrive',
-  ].filter(Boolean) as string[];
-  const kdWarn = s.autoKDrive && kd !== null && !kd.auth;
+  const audioMin = recs.reduce((n, r) => n + (r.seconds ?? 0), 0) / 60;
+  const perPage = modelSpec(s.mistralModel, s.mistralCustom).eurPer1000;
+  const eur =
+    (s.mistralMd && perPage !== undefined && notes !== null
+      ? (notes.pages * perPage) / 1000
+      : 0) + (usdMin !== undefined ? audioMin * usdMin * EUR_PER_USD : 0);
+  const cost =
+    eur <= 0 ? '' : eur < 0.01 ? ' · < 0.01 €' : ` · ≤ ${eur.toFixed(2)} €`;
 
-  const block = (
-    title: string,
-    body: React.ReactNode,
-    strong = false,
-  ): React.JSX.Element => (
-    <View
-      style={{
-        flex: 1,
-        borderWidth: strong ? 3 : 2,
-        borderColor: C.line,
-        borderRadius: 8,
-        padding: z.pad,
-        gap: 6,
-      }}>
-      <Text
-        style={{
-          fontSize: z.small,
-          fontWeight: '700',
-          letterSpacing: 1.2,
-          color: C.dim,
-        }}>
-        {title}
-      </Text>
-      {body}
-    </View>
-  );
-  const line = (t: string, bold = false): React.JSX.Element => (
+  const label = (t: string): React.JSX.Element => (
     <Text
       style={{
-        fontSize: z.small + 1,
-        color: C.fg,
-        fontWeight: bold ? '700' : '400',
-      }}
-      numberOfLines={3}>
+        fontSize: z.small,
+        fontWeight: '700',
+        letterSpacing: 1.2,
+        color: C.dim,
+      }}>
       {t}
     </Text>
   );
-  // what a button runs besides its own work
-  const scope = (t: string): React.JSX.Element => (
-    <Text style={{fontSize: z.small, color: C.dim, marginTop: 2}}>{t}</Text>
-  );
-  const PKG_NOTE = s.changes
-    ? '+ change package · backups: with Do all'
-    : 'backups: with Do all';
-  const arrow = (
+  const line = (t: string, dim = false): React.JSX.Element => (
     <Text
-      style={{
-        textAlign: 'center',
-        fontSize: z.small,
-        color: C.fg,
-        lineHeight: z.small + 6,
-      }}>
-      ▼
+      key={t}
+      style={{fontSize: z.small + 1, color: dim ? C.dim : C.fg}}
+      numberOfLines={1}>
+      {t}
     </Text>
   );
+  const names = (list: string[]): React.JSX.Element[] => [
+    ...list.slice(0, MAX_NAMES).map(n => line(n)),
+    ...(list.length > MAX_NAMES
+      ? [line(`… and ${list.length - MAX_NAMES} more`, true)]
+      : []),
+  ];
+  const backupLine = [
+    s.autoCacheBackup && `cache ${mem ? `✓ ${when(mem.at)}` : 'not yet'}`,
+    s.autoSdCopy && `SD card ${sd ? `✓ ${when(sd.at)}` : 'not yet'}`,
+    s.autoKDrive &&
+      `kDrive ${
+        kd === null
+          ? '…'
+          : !kd.auth
+          ? '⚠ not connected'
+          : kd.at
+          ? `✓ ${when(kd.at)}`
+          : 'not yet'
+      }`,
+  ].filter(Boolean) as string[];
 
   return (
-    <View style={{padding: z.pad, gap: 0}}>
-      <KeySwitch ring={ring} />
-      <View style={{flexDirection: 'row', gap: 10}}>
-        {block(
-          'NOTES',
-          <>
-            {nm === null
-              ? line('Looking…')
-              : nm === 'error'
-              ? line('Could not read Note and Document.')
-              : line(
-                  notesN === 0
-                    ? 'Every note is up to date.'
-                    : `${plural(notesN, 'note')} to export`,
-                  notesN > 0,
-                )}
-            {nm !== null &&
-              nm !== 'error' &&
-              notesN > 0 &&
-              line(
-                nm.names.slice(0, 2).join(', ') +
-                  (nm.names.length > 2 ? '…' : ''),
-              )}
-            <View style={{flexDirection: 'row', marginTop: 4}}>
-              <Btn
-                label="Export notes"
-                grow
-                // never greyed on a count that may be a minute old (a page
-                // just written): the export looks again itself
-                onPress={() => exportNewAndModified('notes')}
-              />
-            </View>
-            {scope(PKG_NOTE)}
-          </>,
-        )}
-        {block(
-          'AUDIO',
-          <>
-            {audio === null
-              ? line(loaded ? 'Could not look (close and reopen).' : 'Looking…')
-              : line(
-                  newN === 0 && prepN === 0
-                    ? 'Nothing new.'
-                    : [
-                        newN > 0 && `${newN} new`,
-                        prepN > 0 && `${prepN} prepared`,
-                      ]
-                        .filter(Boolean)
-                        .join(' · '),
-                  newN + prepN > 0,
-                )}
-            {audio !== null &&
-              audio.sources.length === 0 &&
-              line('No mic plugged in, no folder.')}
-            <View style={{flexDirection: 'row', marginTop: 4}}>
-              <Btn label="Recordings ›" grow onPress={props.onAudio} />
-            </View>
-            {prepN > 0 && (
-              <View style={{flexDirection: 'row'}}>
-                <Btn
-                  label={`Transcribe${usd}`}
-                  grow
-                  onPress={() => startAudioTranscribe()}
-                />
-              </View>
-            )}
-            {prepN > 0 && scope(PKG_NOTE)}
-          </>,
-        )}
+    <View style={{padding: z.pad, gap: z.gap}}>
+      {noKey && line('⚠ No Mistral key: add one in Settings (⚙).')}
+      <View style={{gap: 3}}>
+        {label(`NOTES${notes !== null ? ` · ${notes.notes}` : ''}`)}
+        {nm === null
+          ? line('Looking…', true)
+          : nm === 'error'
+          ? line('Could not read Note and Document.')
+          : nm.notes === 0
+          ? line('Every note is up to date.', true)
+          : names(nm.names)}
       </View>
-      {arrow}
-      <View style={{flexDirection: 'row'}}>
-        {block(
-          'EXPORT FOLDER',
-          <>
-            {line(`→ ${shortDir(s.folder)} · index and README for Copilot`)}
-            {line(
-              s.changes
-                ? `Change package after each run${
-                    lastPkg ? ` · last ${lastPkg}` : ''
-                  }`
-                : 'No change package (off in Settings)',
+      <View style={{gap: 3}}>
+        {label(`RECORDINGS${audio !== null ? ` · ${recs.length}` : ''}`)}
+        {audio === null
+          ? line(
+              loaded ? 'Could not look (close and reopen).' : 'Looking…',
+              true,
+            )
+          : recs.length === 0
+          ? line(
+              audio.sources.length === 0
+                ? 'Nothing new · no mic plugged in, no folder.'
+                : 'Nothing new.',
+              true,
+            )
+          : names(
+              recs.map(r =>
+                r.at !== null
+                  ? `${when(r.at)}${minutes(r.seconds)}`
+                  : `Recording${minutes(r.seconds)}`,
+              ),
             )}
-          </>,
-        )}
-      </View>
-      {arrow}
-      <View style={{flexDirection: 'row'}}>
-        {block(
-          'BACKUPS',
-          <>
-            {line(
-              [
-                `cache ${
-                  !s.autoCacheBackup
-                    ? 'off'
-                    : mem
-                    ? `✓ ${when(mem.at)}`
-                    : 'not yet'
-                }`,
-                `SD ${
-                  !s.autoSdCopy ? 'off' : sd ? `✓ ${when(sd.at)}` : 'not yet'
-                }`,
-                `kDrive ${
-                  !s.autoKDrive
-                    ? 'off'
-                    : kd === null
-                    ? '…'
-                    : !kd.auth
-                    ? '⚠ not connected'
-                    : kd.at
-                    ? `✓ ${when(kd.at)}`
-                    : 'not yet'
-                }`,
-              ].join(' · '),
-              kdWarn,
-            )}
-            <View style={{flexDirection: 'row', marginTop: 4}}>
-              <Btn
-                label="Back up now"
-                disabled={backups.length === 0}
-                onPress={() => startBackups()}
-              />
-            </View>
-          </>,
-          kdWarn,
-        )}
-      </View>
-      <View style={{height: z.gap}} />
-      <View
-        style={{
-          backgroundColor: C.fg,
-          borderRadius: 8,
-          padding: z.pad,
-          gap: 6,
-        }}>
-        <Text
-          style={{
-            fontSize: z.small,
-            fontWeight: '700',
-            letterSpacing: 1.2,
-            color: C.bg,
-          }}>
-          DO ALL
-        </Text>
-        <Text style={{fontSize: z.small + 1, color: C.bg}}>
-          {[
-            notesN > 0 ? plural(notesN, 'note') : 'no note',
-            s.audioInExport
-              ? prepN + newN > 0
-                ? `${plural(prepN + newN, 'recording')}${
-                    newN > 0 ? ` (${newN} to prepare first)` : ''
-                  }${usd}`
-                : 'no recording'
-              : 'recordings: off',
-            s.changes ? 'change package' : null,
-            backups.length > 0
-              ? `backups (${backups.join(', ')})`
-              : 'no backup',
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </Text>
         <View style={{flexDirection: 'row', marginTop: 4}}>
-          <View
-            style={{
-              flex: 1,
-              borderWidth: 2,
-              borderColor: C.bg,
-              borderRadius: z.radius,
-              backgroundColor: C.bg,
-            }}>
-            <Btn
-              label="▶ Do all"
-              grow
-              onPress={() => exportNewAndModified('all')}
-            />
-          </View>
+          {/* 1.7: a real button (a line of text at the bottom went unseen) */}
+          <Btn
+            label={
+              checks > 0
+                ? `🎙 ${plural(checks, 'recording')} to check ›`
+                : 'Recordings ›'
+            }
+            on={checks > 0}
+            onPress={props.onAudio}
+          />
         </View>
       </View>
-    </View>
-  );
-}
-
-// 1.3.8: the Mistral key in use, and a tap to switch when there are several.
-function KeySwitch(props: {ring: KeyView | null}): React.JSX.Element | null {
-  const z = useSizes();
-  const {ring} = props;
-  if (ring === null) {
-    return null;
-  }
-  const keys = ring.slots
-    .map((k, i) => (k ? {i, name: k.name} : null))
-    .filter((x): x is {i: number; name: string} => x !== null);
-  return (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: 8,
-        marginBottom: z.gap,
-      }}>
-      <Text style={{fontSize: z.small, color: C.dim}}>
-        {keys.length === 0 ? 'No Mistral key yet (Settings)' : 'Mistral key:'}
-      </Text>
-      {keys.length === 1 && (
-        <Text style={{fontSize: z.small, color: C.fg, fontWeight: '700'}}>
-          {keys[0].name}
-        </Text>
+      <View style={{flexDirection: 'row'}}>
+        <Btn
+          label={`▶ Do all${cost}`}
+          on
+          grow
+          // never greyed on a count that may be a minute old (a page just
+          // written): the export looks again itself
+          onPress={() => exportNewAndModified()}
+        />
+      </View>
+      {line(
+        backupLine.length > 0
+          ? `Backups · ${backupLine.join(' · ')}`
+          : 'No backup after Do all (Settings → Export & backups).',
+        true,
       )}
-      {keys.length > 1 &&
-        keys.map(k => (
-          <Chip
-            key={k.i}
-            label={k.name}
-            on={ring.active === k.i}
-            onPress={() => {
-              pickKeySlot(k.i).catch(() => false);
-            }}
-          />
-        ))}
     </View>
   );
 }

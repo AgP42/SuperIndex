@@ -44,7 +44,10 @@ describe('kDrive WebDAV helpers', () => {
   });
 
   it('parses the quota', () => {
-    expect(parseQuota(ROOT)).toEqual({free: 4761580027632, used: 1835489739024});
+    expect(parseQuota(ROOT)).toEqual({
+      free: 4761580027632,
+      used: 1835489739024,
+    });
     expect(parseQuota('<x/>')).toEqual({free: null, used: null});
     expect(fmtBytes(4.76e12)).toBe('4.8 TB');
   });
@@ -68,14 +71,22 @@ describe('kDrive listing', () => {
     expect(parseListing(LIST)).toEqual([
       {path: '/Jane DOE Main/Supernote-Backup', size: 0, isDir: true},
       {path: '/Jane DOE Main/Supernote-Backup/Note', size: 0, isDir: true},
-      {path: '/Jane DOE Main/Supernote-Backup/a b.note', size: 1000000, isDir: false},
+      {
+        path: '/Jane DOE Main/Supernote-Backup/a b.note',
+        size: 1000000,
+        isDir: false,
+      },
     ]);
   });
 
   it('maps an internal file to its remote path', () => {
     const {remotePath} = require('./webdav');
-    expect(remotePath('/storage/emulated/0/Note/A/x.note', '/storage/emulated/0', 'Main')).toBe(
-      '/Main/Supernote-Backup/Note/A/x.note',
-    );
+    expect(
+      remotePath(
+        '/storage/emulated/0/Note/A/x.note',
+        '/storage/emulated/0',
+        'Main',
+      ),
+    ).toBe('/Main/Supernote-Backup/Note/A/x.note');
   });
 });

@@ -2,7 +2,8 @@
 // thin bar (compact) or the full window. The toolbar buttons set it before
 // opening the window; the window follows it.
 export type PanelMode = 'export' | 'search';
-export type PanelView = {mode: PanelMode; compact: boolean};
+// focus (1.6): the toolbar's "Search" asks for the full window, keyboard ready
+export type PanelView = {mode: PanelMode; compact: boolean; focus?: boolean};
 
 let view: PanelView = {mode: 'export', compact: true};
 const listeners = new Set<(v: PanelView) => void>();

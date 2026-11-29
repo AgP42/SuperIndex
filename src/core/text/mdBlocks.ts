@@ -37,7 +37,10 @@ export const parseMd = (md: string): MdDoc => {
     }
     text = text.slice(fm[0].length);
   }
-  text = text.replace(/<!--[\s\S]*?-->/g, '');
+  text = text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    // 1.10: a page's image (Obsidian's embed, or the Markdown form)
+    .replace(/^(!\[\[[^\]\n]+\]\]|!\[\]\(<[^>\n]+>\))\s*$/gm, '');
   const blocks: Block[] = [];
   let para: string[] = [];
   let table: string[][] = [];
@@ -263,4 +266,105 @@ export const sectionOf = (
     }
   }
   return {title: head.text, blocks: doc.blocks.slice(h, end)};
+};
+
+// ---- 1.7: correcting a transcript, one "## " section at a time -------------
+
+// The "## " section the block `at` is in: its heading text and which one of
+// that name it is (0 = the first), or null above the first one.
+export const sectionAt = (
+  doc: MdDoc,
+  at: number,
+): {title: string; nth: number} | null => {
+  for (let i = Math.min(at, doc.blocks.length - 1); i >= 0; i--) {
+    const b = doc.blocks[i];
+    if (b.t === 'h' && b.level === 2) {
+      const nth = doc.blocks
+        .slice(0, i)
+        .filter(x => x.t === 'h' && x.level === 2 && x.text === b.text).length;
+      return {title: b.text, nth};
+    }
+  }
+  return null;
+};
+
+// The lines of the raw .md: [start, end) of a section's body (after its
+// "## title" line, up to the next "# " or "## " heading), outside code.
+const sectionLines = (
+  lines: readonly string[],
+  title: string,
+  nth: number,
+): {start: number; end: number} | null => {
+  let fence = false;
+  let seen = 0;
+  let start = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*```/.test(l)) {
+      fence = !fence;
+      continue;
+    }
+    if (fence) {
+      continue;
+    }
+    if (start >= 0 && /^#{1,2}\s/.test(l)) {
+      return {start, end: i};
+    }
+    if (start < 0 && l.trim() === `## ${title}`) {
+      if (seen === nth) {
+        start = i + 1;
+      }
+      seen++;
+    }
+  }
+  return start >= 0 ? {start, end: lines.length} : null;
+};
+
+// Hidden lines (<!-- … -->) stay where they are: only the text is edited.
+// 1.10: and the page's image (Obsidian) and its marks line (stars,
+// keywords: written by the export from the .note, never by hand)
+const hidden = (l: string): boolean =>
+  /^<!--.*-->\s*$/.test(l.trim()) ||
+  /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))$/.test(l.trim()) ||
+  /^> (Page created |⭐ Starred page|Keywords: )/.test(l.trim());
+
+// A section's body as the user edits it (no heading, no hidden lines).
+export const sectionBody = (
+  md: string,
+  title: string,
+  nth: number,
+): string | null => {
+  const lines = md.split('\n');
+  const r = sectionLines(lines, title, nth);
+  return r === null
+    ? null
+    : lines
+        .slice(r.start, r.end)
+        .filter(l => !hidden(l))
+        .join('\n')
+        .trim();
+};
+
+// The .md with that section's body replaced (its hidden lines kept first).
+export const replaceSection = (
+  md: string,
+  title: string,
+  nth: number,
+  body: string,
+): string | null => {
+  const lines = md.split('\n');
+  const r = sectionLines(lines, title, nth);
+  if (r === null) {
+    return null;
+  }
+  const keep = lines.slice(r.start, r.end).filter(hidden);
+  const next = r.end < lines.length ? [''] : [];
+  return [
+    ...lines.slice(0, r.start),
+    '',
+    ...(keep.length > 0 ? [...keep, ''] : []),
+    body.trim(),
+    ...next,
+    ...lines.slice(r.end),
+  ].join('\n');
 };

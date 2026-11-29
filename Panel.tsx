@@ -120,7 +120,24 @@ export default function Panel(): React.JSX.Element {
   const [size, setSize] = useState<{w: number; h: number}>(defaultSearchSize);
   // 1.3: the full window can fill the screen (⛶), e.g. to read a transcript
   const [max, setMax] = useState(false);
-  useEffect(() => subscribePanelView(setView), []);
+  // 1.6: the toolbar's two buttons switch the one window: "Search" asks
+  // for the keyboard, "Do all" gives the pen back to the note
+  useEffect(() => {
+    const onView = (v: PanelView): void => {
+      setView(v);
+      if (v.focus === true) {
+        setFocusable(true);
+        setOpenedFromBar(true);
+        setBrowseTick(0);
+        setPanelView({focus: false});
+      } else if (v.mode === 'export') {
+        setFocusable(false);
+        setOpenedFromBar(false);
+      }
+    };
+    onView(panelView());
+    return subscribePanelView(onView);
+  }, []);
   const pos = useRef<XY>({x: 0, y: 120}); // set at mount from where index.js opened it
   const posKnown = useRef(false); // until then, never move the window
   const win = useRef<WH>({w: 0, h: 0}); // native window size now (px)
@@ -371,16 +388,16 @@ export default function Panel(): React.JSX.Element {
   const finished =
     job.phase === 'done' || job.phase === 'error' || job.phase === 'stopped';
   const isSearch = view.mode === 'search';
+  // 1.6: the step running among every step listed (notes, recordings,
+  // package, backups)
+  const all = rowsOf(job);
   const badge = running
-    ? job.backup.some(r => r.state === 'running')
-      ? 'Backup'
-      : job.batch !== null
+    ? all.length > 0
       ? `${Math.min(
-          job.batch.rows.filter(
-            r => r.state !== 'waiting' && r.state !== 'running',
-          ).length + 1,
-          job.batch.rows.length,
-        )}/${job.batch.rows.length}`
+          all.filter(r => r.state !== 'waiting' && r.state !== 'running')
+            .length + 1,
+          all.length,
+        )}/${all.length}`
       : '…'
     : '';
 
@@ -520,7 +537,7 @@ export default function Panel(): React.JSX.Element {
               offer.pages === 1 ? '' : 's'
             } of ${offer.notes} note${
               offer.notes === 1 ? '' : 's'
-            }. Imported (Settings → Backups → Plugin cache backup → Import backup), none is sent to Mistral again.`}
+            }. Imported (Settings → Export & backups → Plugin cache backup → Import backup), none is sent to Mistral again.`}
           </Text>
           <View style={{flexDirection: 'row', marginTop: z.gap}}>
             <Btn label="Open Settings" onPress={() => openView('settings')} />
@@ -583,7 +600,8 @@ export default function Panel(): React.JSX.Element {
                   z={z}
                   onOk={() => {
                     clearJob();
-                    setJob(jobState()); // back to the export form
+                    setJob(jobState());
+                    closePanel(); // 1.6: "OK - Close", after reading the report
                   }}
                 />
               </View>
@@ -637,9 +655,12 @@ export default function Panel(): React.JSX.Element {
   );
 }
 
-// v0.11.0: the notes, then the backups that follow the export.
+// 1.6: every step of the run, in its order: the notes, the recordings, the
+// change package, the backups.
 const rowsOf = (job: JobState): BatchRow[] => [
   ...(job.batch?.rows ?? []),
+  ...job.audio,
+  ...job.pkg,
   ...job.backup,
 ];
 
@@ -672,7 +693,7 @@ function RunningView(props: {job: JobState; z: Sizes}): React.JSX.Element {
 function FinishedView(props: {
   job: JobState;
   z: Sizes;
-  onOk: () => void; // acknowledged: back to the form, the window stays
+  onOk: () => void; // acknowledged: the window closes
 }): React.JSX.Element {
   const {job, z} = props;
   const listRows = rowsOf(job);
@@ -747,7 +768,7 @@ function FinishedView(props: {
       ))}
       <View style={{flexDirection: 'row', gap: 10, marginTop: z.gap}}>
         {job.retry && <Btn label="Retry" on onPress={() => retryJob()} />}
-        <Btn label="OK" on={!job.retry} grow onPress={props.onOk} />
+        <Btn label="OK - Close" on={!job.retry} grow onPress={props.onOk} />
       </View>
       {job.retry && (
         <Text style={{fontSize: z.small, color: C.dim, marginTop: 4}}>

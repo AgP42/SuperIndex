@@ -289,7 +289,7 @@ const runTest = async (
     (await kdriveHadCopies().catch(() => true))
   ) {
     return fail(
-      `${dir} is not on kDrive any more. If you renamed it, type its new name in Settings → Backups. Nothing was created`,
+      `${dir} is not on kDrive any more. If you renamed it, type its new name in Settings → Export & backups. Nothing was created`,
       drives,
     );
   }

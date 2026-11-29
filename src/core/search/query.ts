@@ -8,8 +8,13 @@
 //   !mot         does NOT contain (works with =, "…" and |)
 //   n:X          the note (file) name contains X
 //   f:X          the folder path contains X
+//   d:X          1.11: the page was created that day, month, year or range
+//                (d:2026-11-21, d:21/11, d:2026-11, d:2026-11-01..2026-11-15,
+//                d:today, d:yesterday, d:week, d:month); alone, it lists them
 //
 // Matching ignores case and accents ("reunion" finds "Réunion").
+
+import {parseDateFilter} from '../util/pageDate';
 
 export type Term = {
   alts: string[]; // folded; one of them must match
@@ -21,6 +26,7 @@ export type Query = {
   terms: Term[]; // matched against the text (or the name, for names)
   note: string[]; // folded n: filters
   folder: string[]; // folded f: filters
+  dates: Array<{from: number; to: number}>; // 1.11: d: filters (ms)
 };
 
 // Lower case, no accents: é → e, ß stays.
@@ -36,7 +42,7 @@ const tokens = (q: string): string[] => {
   const out: string[] = [];
   // one alternative: "a quoted phrase" or a bare run; alternatives join with |
   const re =
-    /[!=]*(?:[nf]:|note:|folder:)?(?:"[^"]*"?|[^\s"|]+)(?:\|(?:"[^"]*"?|[^\s"|]+))*|\S+/gi;
+    /[!=]*(?:[nfd]:|note:|folder:|date:)?(?:"[^"]*"?|[^\s"|]+)(?:\|(?:"[^"]*"?|[^\s"|]+))*|\S+/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(q)) !== null) {
     out.push(m[0]);
@@ -58,8 +64,16 @@ const splitAlts = (t: string): string[] => {
 };
 
 export const parseQuery = (q: string): Query => {
-  const out: Query = {terms: [], note: [], folder: []};
+  const out: Query = {terms: [], note: [], folder: [], dates: []};
   for (let t of tokens(q)) {
+    const dp = /^(d|date):/i.exec(t);
+    if (dp !== null) {
+      const r = parseDateFilter(unquote(t.slice(dp[0].length)));
+      if (r !== null) {
+        out.dates.push(r);
+        continue;
+      }
+    }
     const pre = /^(n|note|f|folder):/i.exec(t);
     if (pre !== null) {
       const v = fold(unquote(t.slice(pre[0].length))).trim();
@@ -90,6 +104,7 @@ export const parseQuery = (q: string): Query => {
 
 // A query worth running: at least one positive term or filter of 2+ chars.
 export const isActive = (q: Query): boolean =>
+  q.dates.length > 0 ||
   q.terms.some(t => !t.neg && t.alts.some(a => a.length >= 2)) ||
   q.note.some(n => n.length >= 2) ||
   q.folder.some(f => f.length >= 2);

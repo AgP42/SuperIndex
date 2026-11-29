@@ -1,5 +1,5 @@
 // v0.13.0: the backup to kDrive. The same folders as the SD card copy
-// (Settings → Backup → Folders backed up) go to /<kDrive>/Supernote-Backup
+// (Settings → Export & backups → Folders backed up) go to /<kDrive>/Supernote-Backup
 // with the same tree. Only new and modified files are sent; nothing is ever
 // deleted on kDrive. Files of 1 MB and more are sent under a temporary name
 // then renamed, so a cut connection never leaves half a file under its real
@@ -257,7 +257,7 @@ const run = async (
     );
     if (here.status === 404) {
       throw new Error(
-        `the folder ${folder} is not on kDrive. If you renamed it, type its new name in Settings → Backups (at the top). Nothing was sent`,
+        `the folder ${folder} is not on kDrive. If you renamed it, type its new name in Settings → Export & backups (its backup section). Nothing was sent`,
       );
     }
   }
@@ -560,7 +560,7 @@ export const checkKDriveClean = (
       const cand = planClean(mem, root, here, INTERNAL, stamp, copied);
       if (cand.length > QUICK_MAX) {
         throw new Error(
-          `${cand.length} files to look for on kDrive: tap Check once in Backups → Clean up kDrive (it also tidies the plugin's memory)`,
+          `${cand.length} files to look for on kDrive: tap Check once in Settings → Export & backups → Clean up kDrive (it also tidies the plugin's memory)`,
         );
       }
       for (const x of cand) {

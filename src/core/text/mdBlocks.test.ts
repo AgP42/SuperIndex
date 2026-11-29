@@ -109,3 +109,51 @@ describe('sectionOf / blocksToPlain (1.3)', () => {
     expect(sectionOf(doc, 0).blocks.length).toBe(doc.blocks.length);
   });
 });
+
+describe('correcting one section (1.7)', () => {
+  const {sectionAt, sectionBody, replaceSection} = require('./mdBlocks');
+  const md = [
+    '# Note',
+    '',
+    '## Page 1',
+    '',
+    '<!-- source-image: pages/N_p001.png -->',
+    '',
+    'Hello Alcie',
+    '',
+    '## Page 2',
+    '',
+    'Second',
+    '',
+  ].join('\n');
+
+  it('finds the section a block is in, and its body without hidden lines', () => {
+    const doc = parseMd(md);
+    const last = doc.blocks.length - 1;
+    expect(sectionAt(doc, last)).toEqual({title: 'Page 2', nth: 0});
+    expect(sectionAt(doc, 0)).toBeNull();
+    expect(sectionBody(md, 'Page 1', 0)).toBe('Hello Alcie');
+  });
+
+  it('replaces one body, keeping its hidden lines and the next section', () => {
+    const out = replaceSection(md, 'Page 1', 0, 'Hello Alice');
+    expect(out).toContain(
+      '<!-- source-image: pages/N_p001.png -->\n\nHello Alice\n\n## Page 2',
+    );
+    expect(sectionBody(out, 'Page 2', 0)).toBe('Second');
+    expect(replaceSection(md, 'Page 9', 0, 'x')).toBeNull();
+  });
+});
+
+describe('the marks line is not edited (1.10)', () => {
+  const {sectionBody, replaceSection} = require('./mdBlocks');
+  const md =
+    '## Page 1\n\n<!-- source-image: -->\n![[pages/a.png|400]]\n\n> ⭐ Starred page · Keywords: x\n\nHello\n';
+  it('keeps the image and marks lines out of the body, and in place', () => {
+    expect(sectionBody(md, 'Page 1', 0)).toBe('Hello');
+    const out = replaceSection(md, 'Page 1', 0, 'Hi');
+    expect(out).toContain(
+      '<!-- source-image: -->\n![[pages/a.png|400]]\n> ⭐ Starred page · Keywords: x\n\nHi',
+    );
+  });
+});

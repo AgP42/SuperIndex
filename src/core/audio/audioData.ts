@@ -30,6 +30,9 @@ export type AudioData = {
   // speakersOk: the user confirmed them (shown in the .md as they are)
   speakers?: Record<string, string>;
   speakersOk?: boolean;
+  // 1.7: the .md as the user corrected it in the reader: written as it is,
+  // never built again (rebuild, topics, rules)
+  edited?: string;
 };
 
 // A recording transcribed before 1.3: its header and its speakers taken

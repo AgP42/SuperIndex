@@ -4,12 +4,19 @@
 // that are NOT excluded are ever read (rule: a private note is never read).
 // The linked note's stamped page alone is used as context for the topics
 // call (title, participants, agenda written there by the user).
+// 1.6: Do all links a recording by itself when one stamped page only is
+// near it, and follows the page by its PAGEID when it moves to another note.
 import {listDirNative, readTextFileUtf8} from './fs';
 import {readLocalText} from './localText';
 import {NOTE_ROOTS, type Settings} from './settings';
 import {isExcluded} from '../core/export/exclude';
 import {transcriptFile} from './reader';
-import {readAudioState, updateAudioState} from './audioStore';
+import {
+  readAudioState,
+  updateAudioState,
+  type AudioCheck,
+  type AudioLink,
+} from './audioStore';
 import {journal} from './journal';
 import {
   clipWords,
@@ -17,6 +24,7 @@ import {
   mdPageText,
   type NoteCandidate,
 } from '../core/links';
+import {noteName} from '../core/export/naming';
 
 const MAX_DEPTH = 8; // same as the names walk (searchSource)
 const WINDOW_MIN = 15;
@@ -47,27 +55,58 @@ const walkNotes = async (
   }
 };
 
-// The notes with a stamped page near the recording's start, best first.
-export const findNoteCandidates = async (
+type NotePages = {
+  path: string;
+  pages: Array<{p: number; text: string; id?: string}>;
+};
+
+// Do all reads every note's pages once for all its recordings (a walk and a
+// few hundred small reads each time): kept while `notePagesOnce` runs.
+let once: Promise<{walked: number; notes: NotePages[]}> | null = null;
+let onceDepth = 0;
+export const notePagesOnce = async <T>(fn: () => Promise<T>): Promise<T> => {
+  onceDepth++;
+  try {
+    return await fn();
+  } finally {
+    onceDepth--;
+    if (onceDepth === 0) {
+      once = null;
+    }
+  }
+};
+const readNotePages = (
   s: Settings,
-  audioStartMs: number | null,
-): Promise<NoteCandidate[]> => {
-  const t0 = Date.now();
+): Promise<{walked: number; notes: NotePages[]}> => {
+  if (onceDepth === 0) {
+    return readNotePagesNow(s);
+  }
+  once ??= readNotePagesNow(s);
+  return once;
+};
+
+// The text of every page of every note that is NOT private: the tablet's
+// reading (with each page's PAGEID), else the note's transcript .md cut at
+// its "## Page N" headings.
+const readNotePagesNow = async (
+  s: Settings,
+): Promise<{walked: number; notes: NotePages[]}> => {
   const paths: string[] = [];
   for (const r of NOTE_ROOTS) {
     await walkNotes(r, 0, paths);
   }
-  const notes: {path: string; pages: {p: number; text: string}[]}[] = [];
-  let withText = 0;
+  const notes: NotePages[] = [];
   for (const p of paths) {
     if (isExcluded(p, s.excluded)) {
       continue; // never read a private note, not even its stored text listing
     }
     const lt = await readLocalText(p);
-    let pages = Object.values(lt.pages).map(x => ({p: x.p, text: x.text}));
+    let pages: NotePages['pages'] = Object.entries(lt.pages).map(([k, x]) => ({
+      p: x.p,
+      text: x.text,
+      id: k.slice(0, k.lastIndexOf('@')) || undefined,
+    }));
     if (pages.length === 0) {
-      // never read on the tablet: fall back to its transcript .md, cut at
-      // its "## Page N" headings
       const md = await readTextFileUtf8(transcriptFile(s, p)).catch(() => null);
       if (md !== null) {
         pages = [...md.matchAll(/^## Page (\d+)\b/gm)].map(m => {
@@ -81,13 +120,22 @@ export const findNoteCandidates = async (
       }
     }
     if (pages.length > 0) {
-      withText++;
       notes.push({path: p, pages});
     }
   }
+  return {walked: paths.length, notes};
+};
+
+// The notes with a stamped page near the recording's start, best first.
+export const findNoteCandidates = async (
+  s: Settings,
+  audioStartMs: number | null,
+): Promise<NoteCandidate[]> => {
+  const t0 = Date.now();
+  const {walked, notes} = await readNotePages(s);
   const c = matchCandidates(audioStartMs, notes, WINDOW_MIN);
   await journal(
-    `  link note: ${paths.length} note(s) walked, ${withText} with text, ${
+    `  link note: ${walked} note(s) walked, ${notes.length} with text, ${
       c.length
     } candidate(s) within ${WINDOW_MIN} min, in ${Date.now() - t0} ms`,
     true,
@@ -119,22 +167,130 @@ export const notePageText = async (
 
 export const setAudioLink = async (
   stem: string,
-  link: {note: string; notePage: number} | null,
+  link: AudioLink | null,
 ): Promise<void> => {
   await updateAudioState(st => {
     const links = {...(st.links ?? {})};
+    const checks = {...(st.checks ?? {})};
     if (link === null) {
       delete links[stem];
     } else {
       links[stem] = link;
     }
+    // chosen by the user: nothing left to check about the note
+    if (checks[stem] !== 'loop') {
+      delete checks[stem];
+    }
     st.links = links;
+    st.checks = checks;
   });
 };
 
-export const audioLink = async (
+export const setAudioCheck = async (
   stem: string,
-): Promise<{note: string; notePage: number} | null> => {
+  check: AudioCheck | null,
+): Promise<void> => {
+  await updateAudioState(st => {
+    const checks = {...(st.checks ?? {})};
+    if (check === null) {
+      delete checks[stem];
+    } else {
+      checks[stem] = check;
+    }
+    st.checks = checks;
+  });
+};
+
+export const audioLink = async (stem: string): Promise<AudioLink | null> => {
   const st = await readAudioState();
   return st.links?.[stem] ?? null;
+};
+
+// Do all (1.6), before a recording's topics: a recording with no link yet
+// gets the only stamped page near its start; with several, or none, it
+// waits in the recordings list ("to check").
+export const linkByItself = async (
+  s: Settings,
+  stem: string,
+  startMs: number | null,
+): Promise<AudioLink | null> => {
+  const had = await audioLink(stem);
+  if (had !== null) {
+    return had;
+  }
+  const c = await findNoteCandidates(s, startMs);
+  if (c.length !== 1) {
+    await setAudioCheck(stem, c.length === 0 ? 'none' : 'several');
+    return null;
+  }
+  const link: AudioLink = {
+    note: c[0].path,
+    notePage: c[0].page,
+    ...(c[0].pageId !== undefined ? {pageId: c[0].pageId} : {}),
+    auto: true,
+  };
+  await setAudioLink(stem, link);
+  await journal(
+    `  linked by itself to ${noteName(link.note)} p. ${link.notePage + 1}`,
+    true,
+  ).catch(() => undefined);
+  return link;
+};
+
+// Do all (1.6), after the notes: each linked page is looked for by its
+// PAGEID; a page moved (in its note, or to another one) takes its link
+// along. A page found nowhere: the link stays, the recording is to check.
+// Returns the recordings whose link moved.
+export const followLinks = async (s: Settings): Promise<string[]> => {
+  const st = await readAudioState();
+  const tracked = Object.entries(st.links ?? {}).filter(
+    ([, l]) => l.pageId !== undefined && !isExcluded(l.note, s.excluded),
+  );
+  if (tracked.length === 0) {
+    return [];
+  }
+  // a PAGEID can be in two notes (a note duplicated): every place is kept
+  const where = new Map<string, Array<{note: string; p: number}>>();
+  for (const n of (await readNotePages(s)).notes) {
+    for (const pg of n.pages) {
+      if (pg.id !== undefined) {
+        where.set(pg.id, [
+          ...(where.get(pg.id) ?? []),
+          {note: n.path, p: pg.p},
+        ]);
+      }
+    }
+  }
+  const moved: string[] = [];
+  const lost: string[] = [];
+  const found: string[] = [];
+  const next: Record<string, AudioLink> = {};
+  for (const [stem, l] of tracked) {
+    const all = where.get(l.pageId as string) ?? [];
+    // the linked note first, when it still holds the page
+    const w = all.find(x => x.note === l.note) ?? all[0];
+    if (w === undefined) {
+      lost.push(stem);
+    } else {
+      found.push(stem);
+      if (w.note !== l.note || w.p !== l.notePage) {
+        next[stem] = {...l, note: w.note, notePage: w.p};
+        moved.push(stem);
+        await journal(
+          `  ${stem}: its page moved to ${noteName(w.note)} p. ${w.p + 1}`,
+          true,
+        ).catch(() => undefined);
+      }
+    }
+  }
+  if (moved.length + lost.length + found.length > 0) {
+    await updateAudioState(a => {
+      a.links = {...(a.links ?? {}), ...next};
+      const checks = {...(a.checks ?? {})};
+      lost.forEach(x => (checks[x] = 'lost'));
+      found.filter(x => checks[x] === 'lost').forEach(x => delete checks[x]);
+      a.checks = checks;
+    });
+  }
+  return moved;
 };

@@ -25,19 +25,36 @@ export type AudioRec = {
   doneAt?: number;
   error?: string;
   usd?: number;
-  // 1.5: link to the handwritten note taken at the same time (its stamped
-  // page feeds the topics call: title, participants, agenda, speaker names)
-  linkNote?: boolean;
-  note?: string | null; // the chosen .note
-  notePage?: number | null; // 0-based, the stamped page
+  deleted?: boolean; // 1.6: its transcript deleted by the user (never redone)
+  silent?: boolean; // 1.6.1: Voxtral heard nothing (never sent again)
 };
+
+// 1.5: the handwritten page taken at the same time as a recording (its
+// stamp within 15 min); it feeds the topics call (title, participants,
+// agenda, the speakers' names). 1.6: found by Do all when it is the only
+// one, and followed by its PAGEID when the page moves to another note.
+export type AudioLink = {
+  note: string; // the .note
+  notePage: number; // 0-based
+  pageId?: string; // the page's PAGEID (follows it from note to note)
+  auto?: boolean; // linked by Do all, not chosen by the user
+};
+
+// 1.6: why a recording waits for the user in the recordings list.
+// several: more than one stamped page near it; none: no stamped page;
+// lost: its linked page was not found any more; loop: Voxtral repeated
+// itself twice, some text is missing.
+export type AudioCheck = 'several' | 'none' | 'lost' | 'loop';
 
 export type AudioState = {
   ignored: Record<string, true>; // source key → ignored
   recs: Record<string, AudioRec>;
-  // 1.5: by recording stem, the handwritten note to link (chosen in the
-  // recordings list, before or after the preparation)
-  links?: Record<string, {note: string; notePage: number}>;
+  // by recording stem
+  links?: Record<string, AudioLink>;
+  checks?: Record<string, AudioCheck>; // 1.6
+  // 1.7: where each transcript's copy is in the export (it moves with its
+  // linked note)
+  copies?: Record<string, string>;
 };
 
 export const sourceKey = (f: AudioSource): string =>
@@ -55,7 +72,13 @@ export const readAudioState = async (): Promise<AudioState> => {
     ? null
     : await readStateJson(f, stateBackup('audio.json'))) ??
     {}) as Partial<AudioState>;
-  return {ignored: o.ignored ?? {}, recs: o.recs ?? {}, links: o.links ?? {}};
+  return {
+    ignored: o.ignored ?? {},
+    recs: o.recs ?? {},
+    links: o.links ?? {},
+    checks: o.checks ?? {},
+    copies: o.copies ?? {},
+  };
 };
 
 const queue = makeWriteQueue();

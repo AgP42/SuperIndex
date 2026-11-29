@@ -5,6 +5,7 @@
 // pages, page-image links, and an optional template. The section headings
 // (## Page N, ## Chapter N, ## mm:ss) never change: the reader and the
 // search use them.
+import {imageLines} from '../mistral/transcribe';
 
 export type MdKind = 'notes' | 'docs' | 'audio';
 
@@ -19,6 +20,8 @@ export const MD_FIELDS: Record<MdKind, readonly string[]> = {
     'note_modified',
     'exported_at',
     'images_folder',
+    'starred_pages',
+    'keywords',
   ],
   docs: [
     'source',
@@ -35,6 +38,7 @@ export const MD_FIELDS: Record<MdKind, readonly string[]> = {
     'source',
     'recording',
     'recorded',
+    'note',
     'duration',
     'parts',
     'transcription_engine',
@@ -159,9 +163,33 @@ export const parseMdModel = (text: string): MdModel => {
   return m;
 };
 
-const IMAGE_RE = /^<!-- source-image: .* -->$/;
+// A page's image: "<!-- source-image: pages/X.png -->" up to 1.9; since
+// 1.10 "<!-- source-image: -->" then the Obsidian embed "![[pages/X.png|400]]".
+const IMAGE_RE = /^<!-- source-image:.*-->$/;
+const OLD_IMAGE_RE = /^<!-- source-image: (.+?) -->$/;
+const EMBED_RE = /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))$/;
+// The image lines at the top of a section, in the 1.10 form (an older file
+// is brought to it), and how many lines they take.
+const sectionImage = (
+  lines: readonly string[],
+): {image: string[]; rest: string[]} => {
+  const old = OLD_IMAGE_RE.exec(lines[0] ?? '');
+  if (old !== null) {
+    return {
+      image: imageLines(old[1]),
+      rest: lines.slice(1),
+    };
+  }
+  if (IMAGE_RE.test(lines[0] ?? '')) {
+    const n = EMBED_RE.test(lines[1] ?? '') ? 2 : 1;
+    return {image: lines.slice(0, n), rest: lines.slice(n)};
+  }
+  return {image: [], rest: [...lines]};
+};
 const isBlank = (s: MdSection): boolean => {
-  const text = s.lines.filter(l => l.trim() !== '' && !IMAGE_RE.test(l));
+  const text = s.lines.filter(
+    l => l.trim() !== '' && !IMAGE_RE.test(l) && !EMBED_RE.test(l),
+  );
   return text.length === 1 && text[0].trim() === '(blank page)';
 };
 
@@ -258,10 +286,12 @@ export const renderMd = (
     if (!rules.blank && isBlank(s)) {
       continue;
     }
-    let lines = s.lines;
-    if (!rules.images && lines.length > 0 && IMAGE_RE.test(lines[0])) {
-      lines = trimBlank(lines.slice(1));
-    }
+    const {image, rest} = sectionImage(s.lines);
+    const lines = rules.images
+      ? [...image, ...rest]
+      : image.length > 0
+      ? trimBlank(rest)
+      : rest;
     if (body.length > 0) {
       body.push('');
     }
@@ -291,7 +321,20 @@ export const renderMd = (
   // 1.3.19: the template's own blank lines are tidied, never the body's
   // (code blocks, tables and the line rules keep theirs)
   const BODY = '\u0000BODY\u0000';
+  // 1.8.3: a line whose fields are all empty goes (no "Notes: " left alone)
+  const used = (l: string): string[] =>
+    [...l.matchAll(/\{\{\s*([\w-]+)\s*\}\}/g)].map(x => x[1]);
   const out = template
+    .split('\n')
+    .filter(l => {
+      const ks = used(l);
+      return (
+        ks.length === 0 ||
+        ks.includes('body') ||
+        ks.some(k => (vars[k] ?? '').trim() !== '')
+      );
+    })
+    .join('\n')
     .replace(/\{\{\s*([\w-]+)\s*\}\}/g, (_x, k: string) =>
       k === 'body' ? BODY : vars[k] ?? '',
     )
