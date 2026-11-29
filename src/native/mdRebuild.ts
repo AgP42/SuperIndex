@@ -17,24 +17,33 @@ import {
 import {fullPath, keepFull, readTemplate} from './mdRules';
 import {applyRules, type MdKind} from '../core/export/mdBuild';
 import {upgradeData} from '../core/audio/audioData';
-import {sameTranscript} from '../core/mistral/transcribe';
+import {marksLine, sameTranscript, withMarks} from '../core/mistral/transcribe';
+import {readNoteSnapshot} from './noteTranscripts';
+import {isExcluded} from '../core/export/exclude';
+import {pageIdTime, stampOf} from '../core/util/pageDate';
 import {journal} from './journal';
 import {isRunning} from './exportJob';
 import {beginOwnWork, endOwnWork} from './jobClock';
 import {resetChanges, setPackageRun, writeChangePackage} from './changePackage';
 
-type Target = {kind: MdKind; md: string; copies: string[]; at: number};
+type Target = {
+  kind: MdKind;
+  md: string;
+  copies: string[];
+  at: number;
+  note?: string; // 1.11.1: a note's .md: its .note (the marks are read again)
+};
 
 // Every .md the plugin wrote that is still there to rebuild, newest first.
 const targets = async (s: Settings, only?: MdKind): Promise<Target[]> => {
   const todo: Target[] = [];
-  for (const r of only === undefined || only === 'notes'
-    ? Object.values(await readExportLog())
+  for (const [note, r] of only === undefined || only === 'notes'
+    ? Object.entries(await readExportLog())
     : []) {
     for (const t of r.texts ?? []) {
       // only the export folder of now (not an old root)
       if (t.endsWith('.md') && t.startsWith(`${s.folder}/`)) {
-        todo.push({kind: 'notes', md: t, copies: [], at: r.at});
+        todo.push({kind: 'notes', md: t, copies: [], at: r.at, note});
       }
     }
   }
@@ -107,6 +116,38 @@ const rebuilt = async (
       await keepFull(f.md, full);
     }
   }
+  // 1.11.1: a note's pages get their marks (creation date, star, keywords)
+  // from the .note as it is now: the notes not exported since 1.11 too
+  if (
+    f.kind === 'notes' &&
+    f.note !== undefined &&
+    !isExcluded(f.note, s.excluded)
+  ) {
+    const snap = await readNoteSnapshot(f.note).catch(() => null);
+    // pages added or deleted since the .md was written: the marks would go
+    // to the wrong pages (the next export puts them right)
+    const count = /^page_count: (\d+)$/m.exec(full);
+    if (
+      snap !== null &&
+      snap.ids.size > 0 &&
+      (count === null || Number(count[1]) === snap.ids.size)
+    ) {
+      const marked = withMarks(full, p => {
+        const at = pageIdTime(snap.ids.get(p));
+        return marksLine(
+          at === null ? undefined : stampOf(at),
+          snap.stars.includes(p),
+          snap.kws.filter(k => k.p === p).map(k => k.t),
+        );
+      });
+      if (marked !== full) {
+        full = marked;
+        if (keep) {
+          await keepFull(f.md, full);
+        }
+      }
+    }
+  }
   return {cur, next: applyRules(full, s.mdRules[f.kind], templates[f.kind])};
 };
 
@@ -167,7 +208,11 @@ const rebuildAllNow = async (
       out.stopped = true;
       break;
     }
-    say(`Rebuilding the .md files · ${i + 1}/${todo.length}`);
+    say(
+      `Rebuilding the .md files · ${i + 1}/${todo.length}${
+        f.kind === 'notes' ? ' · reading the note (date, stars, keywords)' : ''
+      }`,
+    );
     const r = await rebuilt(s, f, templates).catch(() => null); // unreadable: counted as failed
     if (r === null) {
       out.failed++;

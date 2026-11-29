@@ -20,3 +20,11 @@ Elle apparaît au prochain export de chaque note (comme les étoiles et les mots
 - La « Deep search » (texte de la tablette des notes jamais exportées) filtre aussi par date.
 - Champ vide : des raccourcis 📅 Today, Yesterday, 7 days, 30 days.
 - Chaque résultat d'une recherche par date commence par sa date.
+
+## 1.11.1
+
+- « Rebuild every .md of the notes » relit chaque `.note` (sans Mistral) et met, ou remet à jour, sous l'image de chaque page la ligne « Page created … · ⭐ Starred page · Keywords: … ». Avant, elle n'apparaissait qu'au prochain export d'une note modifiée : les notes inchangées n'avaient pas de date. La copie complète gardée par le plugin la reçoit aussi. Une note privée n'est jamais lue.
+- « Page layout (.md) » affiche ✓ dans la colonne des réglages (rien d'obligatoire à y régler).
+- Une note dont le nombre de pages a changé depuis son `.md` (pages ajoutées ou supprimées) est laissée telle quelle par Rebuild : ses marques iraient sur les mauvaises pages. Son prochain export les met juste.
+- Une page blanche avec sa ligne de date reste reconnue comme blanche (« blank pages dropped » la retire toujours) ; le défaut existait à l'export depuis la 1.10.
+- Rebuild lit chaque `.note` : quelques minutes pour quelques centaines de notes ; la progression le dit, et Stop agit entre deux notes.

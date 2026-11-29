@@ -92,6 +92,9 @@ SuperIndex/
   its creation date, its star and its keywords from the tablet
   (`> Page created 2026-11-21 14:20 · ⭐ Starred page · Keywords: budget`); the header
   lists `starred_pages` and `keywords`.
+  Notes exported before 1.10 get this line without Mistral: Settings → Page layout (.md)
+  → **Rebuild every .md of the notes** (it reads each `.note`; a note whose page count
+  changed since its export is left for its next export).
 - **The change package:** every export completes `EXPORT_CHANGES/`. On the PC, run
   `APPLY_CHANGES.bat` (`APPLY_CHANGES.bat test` first shows what it would do): it
   deletes and copies the changes into your PC copy of the folder you chose (e.g.

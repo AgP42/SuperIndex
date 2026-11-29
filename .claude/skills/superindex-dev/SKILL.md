@@ -118,6 +118,9 @@ Reader corrections: `src/native/edits.ts`.
   empty `<!-- source-image: -->`), then one marks line (date, ⭐, keywords from
   the `.note` snapshot). `mdBuild` brings older files to this form; the reader
   and corrections treat these lines as hidden (never edited, never cached).
+- 1.11.1: `mdRebuild` adds the marks line to already exported notes from the
+  `.note` snapshot (`withMarks`), skipped when `page_count` differs from the
+  snapshot; `isBlank` ignores the marks line.
 - `checkBat` (`core/export/changes.ts`) writes `EXPORT_FULL/CHECK_PC_COPY.bat`,
   a batch/PowerShell polyglot comparing the PC copy by SHA-256.
 

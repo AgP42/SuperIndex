@@ -234,3 +234,14 @@ describe('page images, Obsidian style (1.10)', () => {
     expect(out).not.toContain('source-image');
   });
 });
+
+describe('a blank page with its marks line (1.11.1)', () => {
+  const {applyRules, DEFAULT_RULES} = require('./mdBuild');
+  it('is still dropped when blank pages are dropped', () => {
+    const md =
+      '# N\n\n## Page 1\n\n> Page created 2026-11-21 14:20\n\n(blank page)\n\n## Page 2\n\ntext\n';
+    const out = applyRules(md, {...DEFAULT_RULES, blank: false});
+    expect(out).not.toContain('## Page 1');
+    expect(out).toContain('## Page 2');
+  });
+});

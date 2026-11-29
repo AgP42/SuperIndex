@@ -290,6 +290,80 @@ export const imageLines = (path: string): string[] => [
   /[#|[\]^]/.test(path) ? `![](<${path}>)` : `![[${path}|400]]`,
 ];
 
+// 1.11: a page's marks from the tablet, one line: its creation date, its
+// star, its keywords ('' when it has none).
+export const marksLine = (
+  created: string | undefined,
+  starred: boolean,
+  keywords: readonly string[],
+): string => {
+  const kw = [
+    ...new Set(
+      keywords.map(k => k.replace(/\s+/g, ' ').trim()).filter(Boolean),
+    ),
+  ];
+  const parts = [
+    created !== undefined ? `Page created ${created}` : '',
+    starred ? '⭐ Starred page' : '',
+    kw.length > 0 ? `Keywords: ${kw.join(', ')}` : '',
+  ].filter(Boolean);
+  return parts.length > 0 ? `> ${parts.join(' · ')}` : '';
+};
+
+export const MARKS_RE = /^> (Page created |⭐ Starred page|Keywords: )/;
+
+// 1.11.1: a .md written before, its pages' marks put (or put again) under
+// each "## Page N" image, from the .note as it is now ("Rebuild").
+export const withMarks = (
+  md: string,
+  marks: (page0: number) => string,
+): string => {
+  const lines = md.split('\n');
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const h = /^## Page (\d+)\s*$/.exec(lines[i]);
+    out.push(lines[i]);
+    i++;
+    if (h === null) {
+      continue;
+    }
+    // the blank lines, then the image lines (a comment, an embed): kept
+    const top: string[] = [];
+    while (i < lines.length && lines[i].trim() === '') {
+      i++;
+    }
+    while (
+      i < lines.length &&
+      (/^<!-- source-image:.*-->$/.test(lines[i]) ||
+        /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))$/.test(lines[i]))
+    ) {
+      top.push(lines[i]);
+      i++;
+    }
+    // the old marks line goes
+    let j = i;
+    while (j < lines.length && lines[j].trim() === '') {
+      j++;
+    }
+    if (j < lines.length && MARKS_RE.test(lines[j])) {
+      i = j + 1;
+    }
+    while (i < lines.length && lines[i].trim() === '') {
+      i++;
+    }
+    const m = marks(Number(h[1]) - 1);
+    out.push('');
+    if (top.length > 0) {
+      out.push(...top, '');
+    }
+    if (m !== '') {
+      out.push(m, '');
+    }
+  }
+  return out.join('\n');
+};
+
 export const composeMistralMd = (
   note: string,
   model: string,
@@ -346,21 +420,13 @@ export const composeMistralMd = (
       // 1.10: Obsidian shows the page small, a tap opens it
       out.push(...imageLines(`pages/${opts.image(p.page0)}`), '');
     }
-    const created = opts.created?.(p.page0);
-    const marks = [
-      created !== undefined ? `Page created ${created}` : '',
-      (opts.stars ?? []).includes(p.page0) ? '⭐ Starred page' : '',
-      ((kw: string[]) => (kw.length > 0 ? `Keywords: ${kw.join(', ')}` : ''))([
-        ...new Set(
-          (opts.keywords ?? [])
-            .filter(k => k.p === p.page0)
-            .map(k => k.t.replace(/\s+/g, ' ').trim())
-            .filter(Boolean),
-        ),
-      ]),
-    ].filter(Boolean);
-    if (marks.length > 0) {
-      out.push(`> ${marks.join(' · ')}`, '');
+    const marks = marksLine(
+      opts.created?.(p.page0),
+      (opts.stars ?? []).includes(p.page0),
+      (opts.keywords ?? []).filter(k => k.p === p.page0).map(k => k.t),
+    );
+    if (marks !== '') {
+      out.push(marks, '');
     }
     if (p.kind === 'blank') {
       out.push('(blank page)');

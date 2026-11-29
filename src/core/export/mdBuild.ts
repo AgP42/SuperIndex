@@ -5,7 +5,7 @@
 // pages, page-image links, and an optional template. The section headings
 // (## Page N, ## Chapter N, ## mm:ss) never change: the reader and the
 // search use them.
-import {imageLines} from '../mistral/transcribe';
+import {MARKS_RE, imageLines} from '../mistral/transcribe';
 
 export type MdKind = 'notes' | 'docs' | 'audio';
 
@@ -187,8 +187,13 @@ const sectionImage = (
   return {image: [], rest: [...lines]};
 };
 const isBlank = (s: MdSection): boolean => {
+  // the marks line (date, star, keywords) does not make a page written on
   const text = s.lines.filter(
-    l => l.trim() !== '' && !IMAGE_RE.test(l) && !EMBED_RE.test(l),
+    l =>
+      l.trim() !== '' &&
+      !IMAGE_RE.test(l) &&
+      !EMBED_RE.test(l) &&
+      !MARKS_RE.test(l),
   );
   return text.length === 1 && text[0].trim() === '(blank page)';
 };

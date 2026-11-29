@@ -209,3 +209,56 @@ describe('stars and keywords (1.10)', () => {
     expect(md).not.toContain('## Page 2\n\n>');
   });
 });
+
+describe('marks put again by Rebuild (1.11.1)', () => {
+  const {withMarks} = require('./transcribe');
+  it('adds, replaces and removes the marks line under each page image', () => {
+    const md = [
+      '# N',
+      '',
+      '## Page 1',
+      '',
+      '<!-- source-image: -->',
+      '![[pages/N_p001.png|400]]',
+      '',
+      'one',
+      '',
+      '## Page 2',
+      '',
+      '<!-- source-image: -->',
+      '![[pages/N_p002.png|400]]',
+      '',
+      '> ⭐ Starred page',
+      '',
+      'two',
+      '',
+      '## Page 3',
+      '',
+      'three',
+      '',
+    ].join('\n');
+    const out = withMarks(md, (p: number) =>
+      p === 0
+        ? '> Page created 2026-11-21 14:20'
+        : p === 2
+        ? '> Page created 2026-11-22 09:00'
+        : '',
+    );
+    expect(out).toContain(
+      '![[pages/N_p001.png|400]]\n\n> Page created 2026-11-21 14:20\n\none',
+    );
+    expect(out).toContain('![[pages/N_p002.png|400]]\n\ntwo'); // star gone
+    expect(out).toContain(
+      '## Page 3\n\n> Page created 2026-11-22 09:00\n\nthree',
+    );
+    expect(
+      withMarks(out, (p: number) =>
+        p === 0
+          ? '> Page created 2026-11-21 14:20'
+          : p === 2
+          ? '> Page created 2026-11-22 09:00'
+          : '',
+      ),
+    ).toBe(out);
+  });
+});
