@@ -51,6 +51,7 @@ export type TextPage = {
   text: string; // plain text
   folded: string; // foldKeep(text)
   local?: boolean; // the tablet's own reading (SuperIndex 1.0), not Mistral's
+  mod?: number; // 1.12: when the plugin saw its ink change
 };
 // private: a note kept out of the export, read on the tablet only
 // audio: a recording's transcript (path = its .md, p = seconds)
@@ -264,18 +265,31 @@ export const searchText = (
   if (!q.terms.some(t => !t.neg) && !dated) {
     return {groups, total, truncated: false};
   }
-  // 1.11: a page's creation time (its id), a recording's start
-  const when = (d: TextDoc, p: TextPage): number | null =>
-    d.audio ? recordingTime(d.path) : d.doc ? null : pageKeyTime(p.key);
-  const inDates = (t: number | null): boolean =>
-    t !== null && q.dates.every(r => t >= r.from && t < r.to);
+  // 1.11: a page's creation time (its id), a recording's start; 1.12: or
+  // the day the page was changed
+  const inDates = (t: number | null | undefined): boolean =>
+    typeof t === 'number' && q.dates.every(r => t >= r.from && t < r.to);
+  const when = (d: TextDoc, p: TextPage): {t: number; why: string} | null => {
+    if (d.audio) {
+      const t = recordingTime(d.path);
+      return t !== null && inDates(t) ? {t, why: ''} : null;
+    }
+    if (d.doc) {
+      return null;
+    }
+    const c = pageKeyTime(p.key);
+    if (inDates(c)) {
+      return {t: c as number, why: 'Created'};
+    }
+    return inDates(p.mod) ? {t: p.mod as number, why: 'Last modified'} : null;
+  };
   for (const d of sortedDocs(docs)) {
     if (!pathOk(q, d.path, false)) {
       continue;
     }
     const pages = d.pages
       .filter(p => matchesTerms(q.terms, p.folded))
-      .filter(p => !dated || inDates(when(d, p)))
+      .filter(p => !dated || when(d, p) !== null)
       .sort((a, b) => (a.p ?? 1e9) - (b.p ?? 1e9));
     if (pages.length === 0) {
       continue;
@@ -296,7 +310,15 @@ export const searchText = (
             p: p.p,
             // searched by date: the date shown first
             snippet:
-              t !== null ? [{s: `${stampOf(t)} · `, hit: true}, ...sn] : sn,
+              t !== null
+                ? [
+                    {
+                      s: `${t.why !== '' ? `${t.why} ` : ''}${stampOf(t.t)} · `,
+                      hit: true,
+                    },
+                    ...sn,
+                  ]
+                : sn,
             ...(p.local ? {local: true} : {}),
           };
         }),

@@ -235,6 +235,22 @@ export const findCached = <T extends {md: string}>(
   return undefined;
 };
 
+// 1.12: an older ink of the same page was read before ("PAGEID@rev"): the
+// page was changed, not just read for the first time.
+export const hadOtherInk = (
+  cache: Readonly<Record<string, unknown>>,
+  pageKey: string,
+): boolean => {
+  const at = pageKey.lastIndexOf('@');
+  if (pageKey === '' || at <= 0) {
+    return false;
+  }
+  const id = pageKey.slice(0, at + 1);
+  return Object.keys(cache).some(
+    k => k.startsWith(id) && !k.startsWith(`${pageKey}|`),
+  );
+};
+
 // The other models' entries of a page, dropped when it is read again.
 export const otherModelKeys = (
   cache: Readonly<Record<string, unknown>>,
@@ -310,59 +326,8 @@ export const marksLine = (
   return parts.length > 0 ? `> ${parts.join(' · ')}` : '';
 };
 
-export const MARKS_RE = /^> (Page created |⭐ Starred page|Keywords: )/;
-
-// 1.11.1: a .md written before, its pages' marks put (or put again) under
-// each "## Page N" image, from the .note as it is now ("Rebuild").
-export const withMarks = (
-  md: string,
-  marks: (page0: number) => string,
-): string => {
-  const lines = md.split('\n');
-  const out: string[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const h = /^## Page (\d+)\s*$/.exec(lines[i]);
-    out.push(lines[i]);
-    i++;
-    if (h === null) {
-      continue;
-    }
-    // the blank lines, then the image lines (a comment, an embed): kept
-    const top: string[] = [];
-    while (i < lines.length && lines[i].trim() === '') {
-      i++;
-    }
-    while (
-      i < lines.length &&
-      (/^<!-- source-image:.*-->$/.test(lines[i]) ||
-        /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))$/.test(lines[i]))
-    ) {
-      top.push(lines[i]);
-      i++;
-    }
-    // the old marks line goes
-    let j = i;
-    while (j < lines.length && lines[j].trim() === '') {
-      j++;
-    }
-    if (j < lines.length && MARKS_RE.test(lines[j])) {
-      i = j + 1;
-    }
-    while (i < lines.length && lines[i].trim() === '') {
-      i++;
-    }
-    const m = marks(Number(h[1]) - 1);
-    out.push('');
-    if (top.length > 0) {
-      out.push(...top, '');
-    }
-    if (m !== '') {
-      out.push(m, '');
-    }
-  }
-  return out.join('\n');
-};
+// 1.12: the marks and links lines (pageInfo.ts)
+export {MARKS_RE} from '../notefile/pageInfo';
 
 export const composeMistralMd = (
   note: string,

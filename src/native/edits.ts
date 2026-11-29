@@ -1,6 +1,7 @@
 // 1.7: a transcript corrected in the reader, the same everywhere: the
 // plugin's memory, the .md on the tablet, its copy in the export, and (out
 // of an export) the change package for the PC.
+import {pageHeading} from '../core/notefile/pageInfo';
 import {readTextFileUtf8, writeTextAtomic} from './fs';
 import type {Settings} from './settings';
 import {readAudioData, saveAudioData, stemOf, writeAudioMd} from './audioMd';
@@ -95,9 +96,17 @@ export const saveNotePageEdit = async (
   page0: number,
   body: string,
 ): Promise<string> => {
-  const title = `Page ${page0 + 1}`;
   const mdPath = transcriptFile(s, notePath);
   const cur = await readTextFileUtf8(mdPath);
+  // 1.12: the heading may hold the page's title ("Page 7 - To Do")
+  const headOf = (md: string): string => {
+    const m = new RegExp(`^## (Page ${page0 + 1}(?: - .*?)?)\\s*$`, 'm').exec(
+      md,
+    );
+    return m !== null ? m[1] : `Page ${page0 + 1}`;
+  };
+  const title = cur === null ? `Page ${page0 + 1}` : headOf(cur);
+  const pageTitle = pageHeading(title)?.title;
   const next = cur === null ? null : replaceSection(cur, title, 0, body);
   if (next === null) {
     throw new Error(`no "${title}" in this transcript`);
@@ -110,10 +119,15 @@ export const saveNotePageEdit = async (
   if (keys.length > 0) {
     const [k, v] = keys[0];
     // its headings were moved down two levels in the .md: back up
-    const raw = body
+    let raw = body
       .split('\n')
       .map(l => l.replace(/^#{3,6}(?=\s)/, m => m.slice(2)))
       .join('\n');
+    // the title the heading took from the page stays the page's own
+    // (first, so the next export takes it again, not a heading of the text)
+    if (pageTitle !== undefined) {
+      raw = `# ${pageTitle}\n\n${raw}`;
+    }
     c.pages[k] = {...v, md: raw, orig: v.orig ?? v.md};
     if (!(await writeTranscriptCache(c))) {
       throw new Error('could not save it (storage full?)');
@@ -125,7 +139,7 @@ export const saveNotePageEdit = async (
   const full = await fullPath(mdPath);
   const fc =
     full === null ? null : await readTextFileUtf8(full).catch(() => null);
-  const fn = fc === null ? null : replaceSection(fc, title, 0, body);
+  const fn = fc === null ? null : replaceSection(fc, headOf(fc), 0, body);
   if (full !== null && fn !== null) {
     await writeTextAtomic(full, fn);
   }
@@ -173,7 +187,7 @@ export const editNoteSection = (
   title: string,
   body: string,
 ): Promise<string> => {
-  const m = /^Page (\d+)$/.exec(title.trim());
+  const m = /^Page (\d+)(?: - .*)?$/.exec(title.trim());
   if (m === null) {
     return Promise.reject(
       new Error('only a page ("Page N") can be corrected here'),

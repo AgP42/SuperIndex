@@ -101,7 +101,12 @@ export const mdPageText = (
 ): string => {
   md = md
     .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/^!\[\[[^\]\n]+\]\]\s*$/gm, ''); // the page's image
+    .replace(/^!\[\[[^\]\n]+\]\]( \^p\d+)?\s*$/gm, '') // the page's image
+    .replace(
+      /^> (Page created |⭐ Starred page|Keywords: |Last modified |Links: ).*$/gm,
+      '',
+    ) // the .note's marks
+    .replace(/^\^p\d+\s*$/gm, '');
   const m = new RegExp(`^## Page ${page0 + 1}\\b`, 'm').exec(md);
   if (m === null) {
     return clipWords(md, maxWords); // no page structure: all of it

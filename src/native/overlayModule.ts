@@ -183,6 +183,9 @@ export type OverlayModule = {
   // .note walkers
   walkNote: (p: string) => Promise<NativeResult & {json?: string}>;
   noteStamps: (paths: string[]) => Promise<Record<string, string>>;
+  // 1.12: titles, links (JSON), and each note's FILE_ID
+  noteDetails?: (p: string) => Promise<NativeResult & {json?: string}>;
+  noteFileIds?: (paths: string[]) => Promise<Record<string, string>>;
 };
 
 // undefined off-device (tests) or on a host without the module.

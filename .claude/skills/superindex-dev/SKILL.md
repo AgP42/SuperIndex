@@ -124,6 +124,22 @@ Reader corrections: `src/native/edits.ts`.
 - `checkBat` (`core/export/changes.ts`) writes `EXPORT_FULL/CHECK_PC_COPY.bat`,
   a batch/PowerShell polyglot comparing the PC copy by SHA-256.
 
+## Titles, changes, links (1.12)
+
+- Native `noteDetails(path)` (Kotlin): FILE_ID, footer `TITLE_<page4>…` (level,
+  rect, the tablet's words inside it) and `LINKO_<page4>…` (type 0 page, 1 note,
+  4 web; `LINKFILEID`, target `PAGEID`, `OBJPAGE`, base64 `LINKFILE`/`SHOWTEXT`).
+  `noteFileIds(paths)` reads FILE_IDs from headers (never of a private note).
+- `core/notefile/pageInfo.ts` `withPageInfo(md, info)` is the one place that
+  writes a page's heading title, marks line, `> Links:` line and `^pN` block id;
+  idempotent; used by the export (after `composeMistralMd`) and by Rebuild.
+- "Last modified" = transcript cache entry `mod` (set when Mistral reads a page
+  that had an older ink, `hadOtherInk`; kept on re-key). The iink zip dates are
+  NOT used: the tablet resets them on every save of the open note.
+- `native/noteDetails.ts`: link targets by FILE_ID (stored paths can point at the
+  SD backup), `links.json` (note → its FILE_ID and targets); after a run,
+  `refreshNotes` rewrites the notes linking to the notes exported.
+
 ## Checks (all must pass before a build)
 
 ```bash

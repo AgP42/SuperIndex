@@ -275,7 +275,12 @@ export const nativeFileFetch =
 export type NoteCache = {
   path: string;
   // orig (1.7): Mistral's own reading, kept when the user corrected the page
-  pages: Record<string, {md: string; at: number; p?: number; orig?: string}>;
+  // mod (1.12): when the plugin saw this page's ink change (an older ink of
+  // the same page was read before); a re-save keeps the earlier one
+  pages: Record<
+    string,
+    {md: string; at: number; p?: number; orig?: string; mod?: number}
+  >;
   // 1.3.12: pages (ink + model) whose answer was cut at the token limit,
   // and how many times: after 2, the page is not sent (and billed) again
   cut?: Record<string, number>;

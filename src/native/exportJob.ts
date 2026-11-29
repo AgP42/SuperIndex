@@ -13,6 +13,8 @@ import {
 } from './changePackage';
 import {PluginFileAPI, PluginNoteAPI} from 'sn-plugin-lib';
 import {forgetGoneNotes, type GoneNotes} from './goneNotes';
+import {notesLinkingTo, pageInfoOf} from './noteDetails';
+import {withPageInfo} from '../core/notefile/pageInfo';
 import {overlayModule} from './overlayModule';
 import {
   listDirNative,
@@ -38,6 +40,7 @@ import {
   sameTranscript,
   findCached,
   otherModelKeys,
+  hadOtherInk,
   MODELS,
   modelSpec,
   ocrBody,
@@ -393,6 +396,10 @@ const exportOne = async (
       number,
       {key: string; typed: string[]; strokes: number}
     >();
+    // 1.12.1: pages Mistral read in an older version, not read by the tablet
+    // yet: often only saved again (same image), then never read at all
+    const deferred = new Set<number>();
+    let localStore: Awaited<ReturnType<typeof readLocalText>> | null = null;
     await journal(
       `note ${req.path} · ${n} page(s)${
         req.localOnly ? ' · private: read on the tablet only' : ''
@@ -411,6 +418,7 @@ const exportOne = async (
       const snap = await readNoteSnapshot(req.path);
       const keys = pageKeys(n, snap.ids, snap.revs);
       const local = await readLocalText(req.path);
+      localStore = local;
       // An exported note's pages already read by Mistral need no hint.
       const mcache = useMistral ? await readTranscriptCache(req.path) : null;
       let recognized = 0;
@@ -432,6 +440,25 @@ const exportOne = async (
           // Mistral read it already: nothing to read here (1.1.4: checked
           // first, reading a page's ink cost ~0.5 s for nothing).
           text = null;
+        } else if (
+          mcache !== null &&
+          key !== '' &&
+          hadOtherInk(mcache.pages, key)
+        ) {
+          // 1.12.1: read by Mistral in an older version: read here only if
+          // its image changed (the Mistral pass knows; 200 s were spent on
+          // a note the tablet had only saved again)
+          deferred.add(p);
+          text = null;
+          // its older reading by the tablet stays its text until it is read
+          // again (the same ink, most often)
+          const id = key.slice(0, key.lastIndexOf('@') + 1);
+          const older = Object.entries(local.pages)
+            .filter(([k]) => k.startsWith(id))
+            .sort(([, a], [, b]) => b.at - a.at)[0];
+          if (older !== undefined) {
+            local.pages[key] = {...older[1], p};
+          }
         } else {
           const stored = snap.recogn.get(p) ?? '';
           const ink = await pageInk(req.path, p);
@@ -800,11 +827,24 @@ const exportOne = async (
               : {page0: p, kind: 'blank'},
           );
           if (keys[p] !== '') {
+            // the same ink read again (↻, another model): its date stays
+            const same = findCached(cache.pages, keys[p], '');
             // One entry per page: another model's older reading goes.
             for (const k of otherModelKeys(cache.pages, keys[p], used.id)) {
               delete cache.pages[k];
             }
-            cache.pages[cacheKey(keys[p], used.id)] = {md, at: Date.now(), p};
+            const mod =
+              same !== undefined
+                ? same.mod
+                : hadOtherInk(cache.pages, keys[p])
+                ? Date.now()
+                : undefined;
+            cache.pages[cacheKey(keys[p], used.id)] = {
+              md,
+              at: Date.now(),
+              p,
+              ...(mod !== undefined ? {mod} : {}),
+            };
           }
           sent++;
         } else {
@@ -840,6 +880,8 @@ const exportOne = async (
                 md: before.md,
                 at: Date.now(),
                 p,
+                // only saved again: its change date stays
+                ...(before.mod !== undefined ? {mod: before.mod} : {}),
               };
               // (its previous place stays: after a Stop, the record of the
               // note still points at it, and the next run looks there)
@@ -865,8 +907,33 @@ const exportOne = async (
             seen !== undefined && seen.key !== '' && seen.key === keys[p]
               ? seen
               : await pageInk(req.path, p);
-          const hint =
+          let hint =
             hints.get(p) ?? mergeTyped(ink.typed, snap.recogn.get(p) ?? '');
+          // 1.12.1: a page held back by the text pass, really changed: the
+          // tablet's reading now (the hint), within the export's time
+          if (
+            deferred.has(p) &&
+            (snap.recogn.get(p) ?? '').trim() === '' &&
+            ink.strokes > 0 &&
+            !snap.blank.includes(p) &&
+            recognizeLeftMs > 0
+          ) {
+            tick(`${pass('Text')} · recognizing page ${p + 1}`);
+            const tr = Date.now();
+            const r = await recognizePage(req.path, p);
+            recognizeLeftMs -= Date.now() - tr;
+            if (r.ok) {
+              const text = r.blank ? '' : r.text;
+              if (text.trim() !== '') {
+                hint = mergeTyped(ink.typed, text);
+              }
+              // kept as the tablet's reading of this ink (search, links)
+              if (localStore !== null && keys[p] !== '') {
+                localStore.pages[keys[p]] = {text, at: Date.now(), p};
+                await writeLocalText(localStore).catch(() => false);
+              }
+            }
+          }
           if (ink.strokes === 0 && hint.trim().length === 0) {
             out.set(p, {page0: p, kind: 'blank'});
             if (keys[p] !== '') {
@@ -874,6 +941,10 @@ const exportOne = async (
                 md: '',
                 at: Date.now(),
                 p,
+                ...(findCached(cache.pages, keys[p], '') === undefined &&
+                hadOtherInk(cache.pages, keys[p])
+                  ? {mod: Date.now()}
+                  : {}),
               };
             }
             ctx.unit();
@@ -1012,6 +1083,13 @@ const exportOne = async (
         files.push(name);
         mistralWritten.push(path);
       };
+      const pinfo = await pageInfoOf(s, req.path, snap, cache).catch(e => {
+        warn(TAG, `page info: ${(e as Error).message}`);
+        return null;
+      });
+      if (pinfo?.fileId !== undefined) {
+        exportedIds.push(req.path);
+      }
       const slash = req.path.lastIndexOf('/');
       const mtime = (
         (await listDirNative(req.path.slice(0, slash))) ?? []
@@ -1022,25 +1100,29 @@ const exportOne = async (
           s,
           'notes',
           `${dir}/${base}_Mistral.md`,
-          composeMistralMd(noteName(req.path), spec.label, pages, n, {
-            exportedAt: ymd(new Date()),
-            modifiedAt:
-              typeof mtime?.mtime === 'number' && mtime.mtime > 0
-                ? `${ymd(new Date(mtime.mtime))} ${hmColon(
-                    new Date(mtime.mtime),
-                  )}`
-                : undefined,
-            notePath: req.path.replace(/^\/storage\/emulated\/0\//, ''),
-            image: s.png ? p => pagePngName(base, p, n) : undefined,
-            // 1.10: the tablet's stars and keywords
-            stars: snap.stars,
-            keywords: snap.kws,
-            // 1.11: when the page was created (its id, kept by the tablet)
-            created: p => {
-              const t = pageIdTime(snap.ids.get(p));
-              return t === null ? undefined : stampOf(t);
-            },
-          }),
+          // 1.12: titles, dates, links from the .note (not a private one)
+          withPageInfo(
+            composeMistralMd(noteName(req.path), spec.label, pages, n, {
+              exportedAt: ymd(new Date()),
+              modifiedAt:
+                typeof mtime?.mtime === 'number' && mtime.mtime > 0
+                  ? `${ymd(new Date(mtime.mtime))} ${hmColon(
+                      new Date(mtime.mtime),
+                    )}`
+                  : undefined,
+              notePath: req.path.replace(/^\/storage\/emulated\/0\//, ''),
+              image: s.png ? p => pagePngName(base, p, n) : undefined,
+              // 1.10: the tablet's stars and keywords
+              stars: snap.stars,
+              keywords: snap.kws,
+              // 1.11: when the page was created (its id, kept by the tablet)
+              created: p => {
+                const t = pageIdTime(snap.ids.get(p));
+                return t === null ? undefined : stampOf(t);
+              },
+            }),
+            pinfo?.info ?? (() => null),
+          ),
         ),
       );
       mistralStats.sent = sent;
@@ -1098,6 +1180,9 @@ const exportOne = async (
 // 1.11.2: the files of the notes gone from the tablet, for the index of
 // this run (the batch takes them; otherwise runJob writes it)
 let goneForIndex: string[] = [];
+// 1.12: the notes exported by this run (the notes linking to them are
+// rewritten after it: a page moved, a note renamed)
+let exportedIds: string[] = [];
 
 const runJob = async (
   work: (s: Settings, ctx: Ctx, t0: number) => Promise<void>,
@@ -1211,7 +1296,26 @@ const runJob = async (
       // (already in the change package: forgetGoneNotes put them there)
       goneForIndex = gone.files;
     }
+    exportedIds = [];
     await work(s, ctx, t0);
+    {
+      const linked = stopAsked
+        ? [] // stopped: they follow at the next run
+        : await notesLinkingTo(exportedIds).catch(() => []);
+      if (linked.length > 0) {
+        const {refreshNotes} =
+          require('./mdRebuild') as typeof import('./mdRebuild');
+        const n = await refreshNotes(s, linked, () => stopAsked).catch(e => {
+          warn(TAG, `links: ${(e as Error).message}`);
+          return 0;
+        });
+        if (n > 0) {
+          await journal(
+            `  Links: ${n} note(s) linking to the notes exported rewritten`,
+          ).catch(() => undefined);
+        }
+      }
+    }
     if (goneForIndex.length > 0) {
       // the work wrote no index: the gone notes leave it now
       await writeExportIndex(t0, goneForIndex).catch(() => undefined);
@@ -1375,6 +1479,7 @@ const runJob = async (
     report(false, `Export failed: ${userMessage(e)}`);
   } finally {
     goneForIndex = []; // never into a later run
+    exportedIds = [];
     setPackageRun(false);
     await flushExportLog().catch(() => false);
     markJobEnd(); // what the window shows of notes and documents is redone
@@ -1458,10 +1563,11 @@ export const startBatch = (notes: readonly BatchNote[]): boolean => {
     async (s, ctx, t0) => {
       const files: string[] = [];
       const failed: string[] = [];
-      // 1.11.2: the gone notes' files, in this export's index
-      const superseded: string[] = [...goneForIndex];
-      let anyGone = goneForIndex.length > 0;
+      // 1.11.2: the gone notes' files, in this export's index (already in
+      // the change package: not in `superseded`, or they are listed twice)
+      const goneFiles = goneForIndex;
       goneForIndex = [];
+      const superseded: string[] = [];
       const renamedAll: Array<{from: string; to: string}> = [];
       const transcriptsAll: string[] = [];
       const mistralAll = {sent: 0, failed: 0, eur: 0, used: false};
@@ -1651,11 +1757,10 @@ export const startBatch = (notes: readonly BatchNote[]): boolean => {
       }`;
       logAlways(`${TAG} batch: ${msg}`);
       noteChanges(superseded, renamedAll);
-      if (anyPdf || anyGone) {
-        anyGone = false;
+      if (anyPdf || goneFiles.length > 0) {
         await writeExportIndex(
           t0,
-          superseded,
+          [...goneFiles, ...superseded],
           renamedAll,
           transcriptsAll,
         ).catch(() => undefined);

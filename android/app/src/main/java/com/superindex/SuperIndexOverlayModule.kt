@@ -669,6 +669,159 @@ class SuperIndexOverlayModule(reactContext: ReactApplicationContext) :
    * 0-indexed pages in ascending order, a later <PAGEn:> entry overriding an
    * earlier one. "" when the file cannot be read.
    */
+  // ---- 1.12: titles, writing times and links of a note ----
+  // Reads only what it needs: the header (FILE_ID), the footer (TITLE_ and
+  // LINKO_ blocks), each page's block, and the recognised words of a page
+  // with a title. (The iink zip's dates are not used: the tablet resets
+  // them when it saves a page again.)
+  private val reFileId = Regex("<FILE_ID:([^>]+)>")
+  private val reTitle = Regex("<TITLE_(\\d{4})\\d*:(\\d+)>")
+  private val reLink = Regex("<LINKO_(\\d{4})\\d*:(\\d+)>")
+  private val reTag = Regex("<([A-Z_]+):([^>]*)>")
+  private val PX_PER_MM = 300.0 / 25.4
+
+  private fun tags(s: String): Map<String, String> {
+    val m = HashMap<String, String>()
+    for (t in reTag.findAll(s)) m.putIfAbsent(t.groupValues[1], t.groupValues[2])
+    return m
+  }
+  private fun b64(s: String?): String {
+    if (s == null || s.isEmpty() || s == "none" || s == "0") return ""
+    return try {
+      String(android.util.Base64.decode(s, android.util.Base64.DEFAULT), Charsets.UTF_8)
+    } catch (e: Throwable) { "" }
+  }
+  // The words the tablet recognised inside a box (px) of a page.
+  private fun wordsIn(recogn: org.json.JSONObject?, x: Double, y: Double, w: Double, h: Double): String {
+    val els = recogn?.optJSONArray("elements") ?: return ""
+    data class W(val t: String, val y: Double, val x: Double)
+    val ws = ArrayList<W>()
+    for (i in 0 until els.length()) {
+      val words = els.optJSONObject(i)?.optJSONArray("words") ?: continue
+      for (k in 0 until words.length()) {
+        val wd = words.optJSONObject(k) ?: continue
+        val label = wd.optString("label").trim()
+        val bb = wd.optJSONObject("bounding-box") ?: continue
+        if (label.isEmpty()) continue
+        val cx = (bb.optDouble("x") + bb.optDouble("width") / 2) * PX_PER_MM
+        val cy = (bb.optDouble("y") + bb.optDouble("height") / 2) * PX_PER_MM
+        if (cx >= x && cx <= x + w && cy >= y && cy <= y + h) ws.add(W(label, bb.optDouble("y"), bb.optDouble("x")))
+      }
+    }
+    return ws.joinToString(" ") { it.t }
+  }
+
+  /**
+   * 1.12: {fileId, titles:[{p, level, y, words}],
+   * links:[{p, y, x, type, file, fileId, pageId, objPage, text}]}, pages 0-based.
+   */
+  @ReactMethod
+  fun noteDetails(path: String, promise: Promise) {
+    walkerPool.execute {
+      try {
+        val f = java.io.RandomAccessFile(path, "r")
+        try {
+          val size = f.length()
+          val out = org.json.JSONObject()
+          val footer = footerOf(f, size)
+          if (footer == null) {
+            promise.resolve(buildResult(success = false, code = "NOT_A_NOTE", message = path))
+            return@execute
+          }
+          val head = readAt(f, size, 0, minOf(size, 8192L).toInt())
+          if (head != null) reFileId.find(latin1(head))?.let { out.put("fileId", it.groupValues[1]) }
+          val pageBlocks = HashMap<Int, String>()
+          for (m in RE_PAGE.findAll(footer)) {
+            val p = m.groupValues[1].toInt() - 1
+            val b = blockAt(f, size, m.groupValues[2].toLong()) ?: continue
+            if (p >= 0) pageBlocks[p] = latin1(b)
+          }
+          val recognOf = HashMap<Int, org.json.JSONObject?>()
+          fun recogn(p: Int): org.json.JSONObject? = recognOf.getOrPut(p) {
+            val meta = pageBlocks[p] ?: return@getOrPut null
+            val a = RE_RECOGNTEXT.find(meta)?.groupValues?.get(1)?.toLongOrNull() ?: return@getOrPut null
+            val b = blockAt(f, size, a) ?: return@getOrPut null
+            try {
+              org.json.JSONObject(String(android.util.Base64.decode(latin1(b), android.util.Base64.DEFAULT), Charsets.UTF_8))
+            } catch (e: Throwable) { null }
+          }
+          val titles = org.json.JSONArray()
+          for (m in reTitle.findAll(footer)) {
+            try {
+              val p = m.groupValues[1].toInt() - 1
+              val b = blockAt(f, size, m.groupValues[2].toLong()) ?: continue
+              val t = tags(latin1(b))
+              val r = (t["TITLERECT"] ?: "").split(",").mapNotNull { it.trim().toDoubleOrNull() }
+              val o = org.json.JSONObject()
+              o.put("p", p)
+              o.put("level", t["TITLELEVEL"]?.toIntOrNull() ?: 1)
+              if (r.size == 4) {
+                o.put("y", r[1]); o.put("x", r[0])
+                o.put("words", wordsIn(recogn(p), r[0], r[1], r[2], r[3]))
+              }
+              titles.put(o)
+            } catch (e: Throwable) { }
+          }
+          out.put("titles", titles)
+          val links = org.json.JSONArray()
+          for (m in reLink.findAll(footer)) {
+            try {
+              val b = blockAt(f, size, m.groupValues[2].toLong()) ?: continue
+              val t = tags(latin1(b))
+              val r = (t["LINKRECT"] ?: "").split(",").mapNotNull { it.trim().toDoubleOrNull() }
+              val o = org.json.JSONObject()
+              o.put("p", m.groupValues[1].toInt() - 1)
+              o.put("y", if (r.size == 4) r[1] else 0.0)
+              o.put("x", if (r.size == 4) r[0] else 0.0)
+              o.put("type", t["LINKTYPE"]?.toIntOrNull() ?: -1)
+              o.put("inout", t["LINKINOUT"]?.toIntOrNull() ?: 0)
+              o.put("file", b64(t["LINKFILE"]))
+              o.put("fileId", t["LINKFILEID"] ?: "")
+              o.put("pageId", t["PAGEID"] ?: "")
+              o.put("objPage", t["OBJPAGE"]?.toIntOrNull() ?: 0)
+              o.put("text", b64(t["SHOWTEXT"]).ifEmpty { b64(t["FULLTEXT"]) })
+              links.put(o)
+            } catch (e: Throwable) { }
+          }
+          out.put("links", links)
+          val map = Arguments.createMap()
+          map.putBoolean("success", true)
+          map.putString("json", out.toString())
+          promise.resolve(map)
+        } finally {
+          f.close()
+        }
+      } catch (e: Throwable) {
+        promise.resolve(buildResult(success = false, code = "READ_FAILED", message = "${e.javaClass.simpleName}: ${e.message}"))
+      }
+    }
+  }
+
+  /** 1.12: each note's FILE_ID (from its header), "" when unreadable. */
+  @ReactMethod
+  fun noteFileIds(paths: ReadableArray, promise: Promise) {
+    // the array is read here, on the bridge thread (as noteStamps does)
+    val list = ArrayList<String>()
+    for (i in 0 until paths.size()) paths.getString(i)?.let { list.add(it) }
+    walkerPool.execute {
+      val map = Arguments.createMap()
+      for (p in list) {
+        var id = ""
+        try {
+          java.io.RandomAccessFile(p, "r").use { f ->
+            val size = f.length()
+            val head = readAt(f, size, 0, minOf(size, 8192L).toInt())
+            if (head != null && latin1(head).startsWith("noteSN")) {
+              id = reFileId.find(latin1(head))?.groupValues?.get(1) ?: ""
+            }
+          }
+        } catch (e: Throwable) { }
+        map.putString(p, id)
+      }
+      promise.resolve(map)
+    }
+  }
+
   @ReactMethod
   fun noteStamps(paths: ReadableArray, promise: Promise) {
     // The array is read here, on the bridge thread, before the hop.

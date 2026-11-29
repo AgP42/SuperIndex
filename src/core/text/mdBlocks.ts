@@ -2,6 +2,7 @@
 // 1.0: the tablet cannot open .md files). Only what the transcripts use:
 // front matter, headings, paragraphs, lists, quotes, tables, rules. HTML
 // comments (the page image links) are dropped.
+import {BLOCK_ID_RE, MARKS_RE} from '../notefile/pageInfo';
 
 export type Inline = {s: string; bold: boolean};
 export type Block =
@@ -40,7 +41,10 @@ export const parseMd = (md: string): MdDoc => {
   text = text
     .replace(/<!--[\s\S]*?-->/g, '')
     // 1.10: a page's image (Obsidian's embed, or the Markdown form)
-    .replace(/^(!\[\[[^\]\n]+\]\]|!\[\]\(<[^>\n]+>\))\s*$/gm, '');
+    .replace(/^(!\[\[[^\]\n]+\]\]|!\[\]\(<[^>\n]+>\))( \^p\d+)?\s*$/gm, '')
+    // 1.12: a page's block id, and the links shown by their label
+    .replace(/^\^p\d+\s*$/gm, '')
+    .replace(/\[\[[^\]|\n]*\|([^\]\n]+)\]\]/g, '$1');
   const blocks: Block[] = [];
   let para: string[] = [];
   let table: string[][] = [];
@@ -325,8 +329,9 @@ const sectionLines = (
 // keywords: written by the export from the .note, never by hand)
 const hidden = (l: string): boolean =>
   /^<!--.*-->\s*$/.test(l.trim()) ||
-  /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))$/.test(l.trim()) ||
-  /^> (Page created |⭐ Starred page|Keywords: )/.test(l.trim());
+  /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))( \^p\d+)?$/.test(l.trim()) ||
+  BLOCK_ID_RE.test(l.trim()) ||
+  MARKS_RE.test(l.trim());
 
 // A section's body as the user edits it (no heading, no hidden lines).
 export const sectionBody = (

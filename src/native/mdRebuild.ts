@@ -18,10 +18,11 @@ import {fullPath, keepFull, readTemplate} from './mdRules';
 import {noteGone} from './goneNotes';
 import {applyRules, type MdKind} from '../core/export/mdBuild';
 import {upgradeData} from '../core/audio/audioData';
-import {marksLine, sameTranscript, withMarks} from '../core/mistral/transcribe';
+import {sameTranscript} from '../core/mistral/transcribe';
+import {withPageInfo} from '../core/notefile/pageInfo';
+import {pageInfoOf} from './noteDetails';
 import {readNoteSnapshot} from './noteTranscripts';
 import {isExcluded} from '../core/export/exclude';
-import {pageIdTime, stampOf} from '../core/util/pageDate';
 import {journal} from './journal';
 import {isRunning} from './exportJob';
 import {beginOwnWork, endOwnWork} from './jobClock';
@@ -137,14 +138,9 @@ const rebuilt = async (
       snap.ids.size > 0 &&
       (count === null || Number(count[1]) === snap.ids.size)
     ) {
-      const marked = withMarks(full, p => {
-        const at = pageIdTime(snap.ids.get(p));
-        return marksLine(
-          at === null ? undefined : stampOf(at),
-          snap.stars.includes(p),
-          snap.kws.filter(k => k.p === p).map(k => k.t),
-        );
-      });
+      // 1.12: titles, dates, links and block ids too
+      const pi = await pageInfoOf(s, f.note, snap).catch(() => null);
+      const marked = pi === null ? full : withPageInfo(full, p => pi.info(p));
       if (marked !== full) {
         full = marked;
         if (keep) {
@@ -215,7 +211,7 @@ const rebuildAllNow = async (
     }
     say(
       `Rebuilding the .md files · ${i + 1}/${todo.length}${
-        f.kind === 'notes' ? ' · reading the note (date, stars, keywords)' : ''
+        f.kind === 'notes' ? ' · reading the note (titles, dates, links)' : ''
       }`,
     );
     const r = await rebuilt(s, f, templates).catch(() => null); // unreadable: counted as failed
@@ -259,6 +255,42 @@ const rebuildAllNow = async (
     await writeChangePackage(s, t0, 'Rebuild every .md').catch(() => null);
   }
   return out;
+};
+
+// 1.12: these notes' .md written again (their links follow the notes they
+// point to), without Mistral. The number rewritten.
+export const refreshNotes = async (
+  s: Settings,
+  notes: readonly string[],
+  stop: () => boolean = () => false,
+): Promise<number> => {
+  const log = await readExportLog();
+  const templates = await allTemplates();
+  let n = 0;
+  for (const note of notes) {
+    if (stop()) {
+      break;
+    }
+    const r = log[note];
+    if (r === undefined || isExcluded(note, s.excluded)) {
+      continue;
+    }
+    for (const md of (r.texts ?? []).filter(
+      t => t.endsWith('.md') && t.startsWith(`${s.folder}/`),
+    )) {
+      const x = await rebuilt(
+        s,
+        {kind: 'notes', md, copies: [], at: r.at, note},
+        templates,
+      ).catch(() => null);
+      if (x !== null && !sameTranscript(x.next, x.cur)) {
+        if (await writeTextAtomic(md, x.next)) {
+          n++;
+        }
+      }
+    }
+  }
+  return n;
 };
 
 // The recordings that have no topics yet (Settings → Page layout (.md)).

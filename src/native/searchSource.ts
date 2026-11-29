@@ -87,6 +87,7 @@ const toDoc = (c: NoteCache): TextDoc => {
             key,
             p: typeof v.p === 'number' ? v.p : null,
             ...searchable(mdToPlain(v.md)),
+            ...(typeof v.mod === 'number' ? {mod: v.mod} : {}),
           };
     byId.set(id, {at, page});
   }

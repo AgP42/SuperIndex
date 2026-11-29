@@ -184,4 +184,27 @@ describe('search by date (1.11)', () => {
       ),
     ).toEqual([]);
   });
+
+  it('1.12: a page changed that day, with the reason', () => {
+    const changed = [
+      {
+        path: '/n/ToDo.note',
+        pages: [
+          {
+            ...page('P20261030132403@9', 1, 'update obsidian'),
+            mod: new Date(2026, 10, 7, 9, 46).getTime(),
+          },
+        ],
+      },
+    ];
+    const r = searchText(parseQuery('d:2026-11-07'), changed);
+    expect(r.total).toBe(1);
+    expect(r.groups[0].hits[0].snippet[0].s).toBe(
+      'Last modified 2026-11-07 09:46 · ',
+    );
+    expect(
+      searchText(parseQuery('d:2026-10-30'), changed).groups[0].hits[0]
+        .snippet[0].s,
+    ).toMatch(/^Created 2026-10-30 13:24 · $/);
+  });
 });

@@ -92,6 +92,16 @@ SuperIndex/
   its creation date, its star and its keywords from the tablet
   (`> Page created 2026-11-21 14:20 · ⭐ Starred page · Keywords: budget`); the header
   lists `starred_pages` and `keywords`.
+- **Titles, changes and links (1.12).** A page you gave a title on the tablet is
+  `## Page 7 - <title>` (Mistral's reading of it). Its marks line adds
+  `Last modified <date>`: the Export all that saw the page's ink change (the tablet's
+  own recognition dates are not used: it resets them when it saves a page again). A
+  `> Links:` line turns the links drawn on the page into Obsidian links: a note
+  `[[Project_B_Mistral|Project_B]]`, a page `[[Project_B_Mistral#^p24|Project_B, page 24]]`
+  (`^p24` marks page 24 at the end of its image line), a page of the same note, a web
+  address. The target is found by its note id, so a moved or renamed note keeps its
+  links; the notes linking to a note are rewritten when it is exported again. Search
+  `d:` also finds the pages changed that day.
   Notes exported before 1.10 get this line without Mistral: Settings → Page layout (.md)
   → **Rebuild every .md of the notes** (it reads each `.note`; a note whose page count
   changed since its export is left for its next export).

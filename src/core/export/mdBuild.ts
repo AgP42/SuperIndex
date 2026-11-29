@@ -6,6 +6,7 @@
 // (## Page N, ## Chapter N, ## mm:ss) never change: the reader and the
 // search use them.
 import {MARKS_RE, imageLines} from '../mistral/transcribe';
+import {BLOCK_ID_RE} from '../notefile/pageInfo';
 
 export type MdKind = 'notes' | 'docs' | 'audio';
 
@@ -98,9 +99,10 @@ const trimBlank = (lines: string[]): string[] => {
   return lines.slice(a, b);
 };
 
-// a page, a chapter, a time ("## 03:12", "## 1:02:03 · Speaker 2")
+// a page ("## Page 7", 1.12: "## Page 7 - To Do"), a chapter, a time
+// ("## 03:12", "## 1:02:03 · Speaker 2")
 const SECTION_RE =
-  /^## (Page \d+\s*$|Chapter \d+\s*$|(\d+:)?\d{2}:\d{2}(\s|$))/;
+  /^## (Page \d+(\s*$| - )|Chapter \d+\s*$|(\d+:)?\d{2}:\d{2}(\s|$))/;
 
 export const parseMdModel = (text: string): MdModel => {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
@@ -167,7 +169,8 @@ export const parseMdModel = (text: string): MdModel => {
 // 1.10 "<!-- source-image: -->" then the Obsidian embed "![[pages/X.png|400]]".
 const IMAGE_RE = /^<!-- source-image:.*-->$/;
 const OLD_IMAGE_RE = /^<!-- source-image: (.+?) -->$/;
-const EMBED_RE = /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))$/;
+// 1.12: the page's block id after it (" ^p7", what a link points at)
+const EMBED_RE = /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))( \^p\d+)?$/;
 // The image lines at the top of a section, in the 1.10 form (an older file
 // is brought to it), and how many lines they take.
 const sectionImage = (
@@ -193,9 +196,23 @@ const isBlank = (s: MdSection): boolean => {
       l.trim() !== '' &&
       !IMAGE_RE.test(l) &&
       !EMBED_RE.test(l) &&
-      !MARKS_RE.test(l),
+      !MARKS_RE.test(l) &&
+      !BLOCK_ID_RE.test(l.trim()),
   );
   return text.length === 1 && text[0].trim() === '(blank page)';
+};
+
+// A block id on its own line, after the marks lines at the top (Obsidian).
+const withId = (rest: string[], id: string | undefined): string[] => {
+  if (id === undefined) {
+    return rest;
+  }
+  let k = 0;
+  while (k < rest.length && (MARKS_RE.test(rest[k]) || rest[k].trim() === '')) {
+    k++;
+  }
+  const head = trimBlank(rest.slice(0, k));
+  return [...head, ...(head.length > 0 ? [''] : []), id, '', ...rest.slice(k)];
 };
 
 const unquote = (v: string): string => {
@@ -292,10 +309,12 @@ export const renderMd = (
       continue;
     }
     const {image, rest} = sectionImage(s.lines);
+    // 1.12: without the image, its block id stays (a link points at it)
+    const id = / (\^p\d+)$/.exec(image[image.length - 1] ?? '');
     const lines = rules.images
       ? [...image, ...rest]
       : image.length > 0
-      ? trimBlank(rest)
+      ? withId(trimBlank(rest), id?.[1])
       : rest;
     if (body.length > 0) {
       body.push('');
