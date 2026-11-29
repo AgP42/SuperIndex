@@ -61,11 +61,8 @@ const scanNewAndModified = async (): Promise<ScannedNote[]> => {
   return list;
 };
 
-// 'all' = "Do all" (notes, recordings, package, backups); 'notes' = the
-// notes and their package only.
-export const exportNewAndModified = (
-  mode: 'all' | 'notes' = 'all',
-): boolean => {
+// "Do all": the recordings, the notes, the change package, the backups.
+export const exportNewAndModified = (): boolean => {
   lastCount = null;
-  return startNewAndModified(findNewAndModified, mode);
+  return startNewAndModified(findNewAndModified);
 };

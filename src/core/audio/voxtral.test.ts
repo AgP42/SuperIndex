@@ -307,3 +307,76 @@ describe('topics by Mistral (1.3)', () => {
     expect(plain.text).toContain('[00:00] Speaker 1:');
   });
 });
+
+describe('Voxtral loops (1.6)', () => {
+  const {findLoop, cutTranscription, joinTail} = require('./voxtral');
+  const seg = (start: number, text: string) => ({
+    start,
+    end: start + 1,
+    text,
+    speaker: 'speaker_1',
+  });
+  const talk = Array.from({length: 30}, (_, i) => seg(i * 2, `sentence ${i}`));
+
+  it('finds a run of the same sentence, and nothing in a sound answer', () => {
+    const loop = Array.from({length: 40}, (_, i) =>
+      seg(60 + i, "I'm not sure."),
+    );
+    expect(findLoop([...talk, ...loop], 200)).toBe(30);
+    expect(findLoop(talk, 200)).toBeNull();
+    // a few repeats ("Yeah." "Yeah.") are speech, not a loop
+    expect(
+      findLoop([...talk, seg(61, 'Yeah.'), seg(62, 'Yeah.')], 200),
+    ).toBeNull();
+  });
+
+  it('finds a segment starting after the end of the audio', () => {
+    expect(findLoop([...talk, seg(130, 'ghost')], 100)).toBe(30);
+  });
+
+  it('cuts the answer, then joins the tail heard again', () => {
+    const tr = {text: 'x', segments: talk, language: 'en', seconds: 100};
+    const head = cutTranscription(tr, 3);
+    expect(head.segments).toHaveLength(3);
+    expect(head.text).toBe('sentence 0 sentence 1 sentence 2');
+    const tail = {
+      text: 'the end',
+      segments: [seg(0, 'the end')],
+      language: null,
+      seconds: 20,
+    };
+    const all = joinTail(head, tail, 6);
+    expect(all.segments[3]).toMatchObject({start: 6, text: 'the end'});
+    expect(all.text).toBe('sentence 0 sentence 1 sentence 2 the end');
+    expect(all.seconds).toBe(120);
+  });
+});
+
+describe('renaming speakers in a corrected transcript (1.7)', () => {
+  const {renameSpeakerLabels} = require('./voxtral');
+  it('renames and swaps the labels only', () => {
+    const md = [
+      '## 00:00 · Alice',
+      '**Alice** (00:12): Karim said Alice was late.',
+      '**Karim** (00:31): yes',
+    ].join('\n');
+    expect(renameSpeakerLabels(md, {Alice: 'Karim', Karim: 'Alice'})).toBe(
+      [
+        '## 00:00 · Karim',
+        '**Karim** (00:12): Karim said Alice was late.',
+        '**Alice** (00:31): yes',
+      ].join('\n'),
+    );
+  });
+});
+
+describe('empty headings in the overview (1.8.3)', () => {
+  const {dropEmptyHeadings} = require('./voxtral');
+  it('drops a heading with nothing under it', () => {
+    expect(
+      dropEmptyHeadings(
+        '### Summary\nA meeting.\n\n### Decisions\n\n### Action items\n- [ ] x\n\n### Open questions\n',
+      ),
+    ).toBe('### Summary\nA meeting.\n\n### Action items\n- [ ] x');
+  });
+});

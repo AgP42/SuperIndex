@@ -41,6 +41,11 @@ export type Settings = {
   // Export
   folder: string; // absolute destination folder
   changes: boolean; // a change package after every export (in <folder>/EXPORT_CHANGES)
+  // 1.7: the PC copy fed by the change package's APPLY_CHANGES.bat: the
+  // folder copied (inside EXPORT_FULL, '' = all of it, e.g. 'Notes/Pro')
+  // and where it is on the PC (a Windows path, '' = not set)
+  pcRoot: string;
+  pcFolder: string;
   // Backup after every export
   autoCacheBackup: boolean; // the plugin's memory to MyStyle
   autoSdCopy: boolean; // then the internal storage to the SD card
@@ -62,7 +67,6 @@ export type Settings = {
   audioGlossary: boolean; // send the glossary's names
   audioKeep: 'none' | 'aac' | 'source'; // kept on the SD card
   audioDeleteSource: boolean; // after a checked success
-  audioInExport: boolean; // "Export new & modified" transcribes the prepared
   audioSectionMin: 0 | 2 | 5 | 10; // a "## mm:ss" heading every… (0: none)
   // 1.3: where the recordings' "## " headings go: every audioSectionMin
   // minutes, at each speaker change, at the topics Mistral finds, or none
@@ -105,7 +109,9 @@ export const DEFAULTS: Settings = {
   png: true,
   folder: DEFAULT_FOLDER,
   changes: true,
-  autoCacheBackup: false,
+  pcRoot: '',
+  pcFolder: '',
+  autoCacheBackup: true, // 1.8: it keeps the pages paid for (reinstall)
   autoSdCopy: false,
   sdExcluded: [],
   autoKDrive: false,
@@ -123,7 +129,6 @@ export const DEFAULTS: Settings = {
   audioGlossary: true,
   audioKeep: 'aac',
   audioDeleteSource: true,
-  audioInExport: true,
   audioSectionMin: 5,
   audioHeadings: 'time',
   mdRules: {notes: DEFAULT_RULES, docs: DEFAULT_RULES, audio: DEFAULT_RULES},
@@ -179,6 +184,36 @@ export const folderName = (x: unknown, d: string): string =>
     ? x.trim()
     : d;
 
+// 1.7: a folder inside EXPORT_FULL, as "Notes/Pro" ('' when not one).
+export const pcRootOf = (v: unknown): string => {
+  if (typeof v !== 'string') {
+    return '';
+  }
+  const parts = v
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(x => x.trim())
+    .filter(Boolean);
+  if (parts[0] === 'EXPORT_FULL') {
+    parts.shift(); // typed with the folder it is in
+  }
+  return parts.some(x => x === '.' || x === '..')
+    ? ''
+    : parts.join('/').slice(0, 200);
+};
+
+// 1.7: a whole Windows path ("C:\…" or "\\server\share\…"), no quote, no
+// trailing "\" ('' when not one): the .bat never works anywhere else.
+export const pcFolderOf = (v: unknown): string => {
+  if (typeof v !== 'string') {
+    return '';
+  }
+  const p = v.trim().replace(/[\\/]+$/, '');
+  return /^([A-Za-z]:\\[^"]+|\\\\[^\\"]+\\[^"]+)$/.test(p) && p.length <= 260
+    ? p
+    : '';
+};
+
 // Unknown fields are dropped: SuperExport's settings import as they are.
 export const sanitizeSettings = (obj: unknown): Settings => {
   const o =
@@ -201,6 +236,8 @@ export const sanitizeSettings = (obj: unknown): Settings => {
     png: bool(o.png, DEFAULTS.png),
     folder: folderOr(o.folder, DEFAULTS.folder),
     changes: bool(o.changes, DEFAULTS.changes),
+    pcRoot: pcRootOf(o.pcRoot),
+    pcFolder: pcFolderOf(o.pcFolder),
     autoCacheBackup: bool(o.autoCacheBackup, DEFAULTS.autoCacheBackup),
     autoSdCopy: bool(o.autoSdCopy, DEFAULTS.autoSdCopy),
     sdExcluded: paths(o.sdExcluded),
@@ -235,7 +272,6 @@ export const sanitizeSettings = (obj: unknown): Settings => {
       DEFAULTS.audioKeep,
     ),
     audioDeleteSource: bool(o.audioDeleteSource, DEFAULTS.audioDeleteSource),
-    audioInExport: bool(o.audioInExport, DEFAULTS.audioInExport),
     // before 1.3, "no headings" was a 0-minute interval
     audioHeadings: oneOf(
       o.audioHeadings,

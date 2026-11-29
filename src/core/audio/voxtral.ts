@@ -195,6 +195,77 @@ export const PART_MAX_S = 40 * 60;
 
 // The parts' answers as one, the minutes running on. Speakers are numbered
 // again by Voxtral in each part: segments keep their part number.
+// 1.6: Voxtral is priced in dollars; the window shows euros. A rough rate,
+// for the estimates only (what Mistral bills is in the journal).
+export const EUR_PER_USD = 0.86;
+
+// 1.6: Voxtral sometimes loops: one short sentence again and again (19 Nov:
+// 2,734 × "I'm not sure." from 20:08), with times past the audio's end. The
+// first segment of such a run, or the first one starting after the end:
+// its index, or null when the answer looks sound.
+export const LOOP_RUN = 10;
+export const findLoop = (
+  segments: readonly Segment[],
+  seconds: number, // the audio sent, in seconds
+): number | null => {
+  const norm = (x: string): string =>
+    x
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+  let runStart = 0;
+  for (let i = 0; i < segments.length; i++) {
+    if (seconds > 0 && segments[i].start > seconds + 5) {
+      return i - runStart + 1 >= LOOP_RUN &&
+        norm(segments[i].text) === norm(segments[runStart].text)
+        ? runStart
+        : i;
+    }
+    if (i > 0 && norm(segments[i].text) !== norm(segments[runStart].text)) {
+      runStart = i;
+    }
+    if (i - runStart + 1 >= LOOP_RUN && norm(segments[i].text) !== '') {
+      return runStart;
+    }
+  }
+  return null;
+};
+
+// The answer cut before segment i (its text rebuilt from the segments kept).
+export const cutTranscription = (
+  tr: Transcription,
+  i: number,
+): Transcription => {
+  const segments = tr.segments.slice(0, i);
+  return {
+    ...tr,
+    segments,
+    text: segments.map(sg => sg.text.trim()).join(' '),
+  };
+};
+
+// A head, then the answer for the audio from `at` seconds on.
+export const joinTail = (
+  head: Transcription,
+  tail: Transcription,
+  at: number,
+): Transcription => ({
+  text: `${head.text.trim()} ${tail.text.trim()}`.trim(),
+  segments: [
+    ...head.segments,
+    ...tail.segments.map(sg => ({
+      ...sg,
+      start: sg.start + at,
+      end: sg.end + at,
+    })),
+  ],
+  language: head.language ?? tail.language,
+  seconds:
+    head.seconds !== null && tail.seconds !== null
+      ? head.seconds + tail.seconds
+      : head.seconds,
+});
+
 export const stitchParts = (
   parts: ReadonlyArray<{tr: Transcription; offset: number}>,
 ): Transcription => {
@@ -237,6 +308,36 @@ export const speakerName = (
 export type AudioHeadings = 'time' | 'speaker' | 'topics' | 'none';
 export type Topic = {at: number; title: string}; // seconds from the start
 
+// 1.8.3: Mistral writes a heading with nothing under it ("### Decisions"
+// when nothing was decided): it goes.
+export const dropEmptyHeadings = (md: string): string => {
+  const lines = md.trim().split('\n');
+  const level = (l: string): number => /^(#{1,6})\s/.exec(l)?.[1].length ?? 0;
+  const keep = lines.filter((l, i) => {
+    const lv = level(l);
+    if (lv === 0) {
+      return true;
+    }
+    for (let j = i + 1; j < lines.length; j++) {
+      const lj = level(lines[j]);
+      if (lj > 0 && lj <= lv) {
+        return false; // the next heading of its level: nothing under it
+      }
+      if (lj === 0 && lines[j].trim() !== '') {
+        return true;
+      }
+      if (lj > lv) {
+        return true; // a sub-heading: kept with it (dropped on its own if empty)
+      }
+    }
+    return false;
+  });
+  return keep
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+};
+
 export const transcriptMd = (o: {
   name: string; // the title
   sources: readonly string[]; // the recording's files
@@ -252,6 +353,7 @@ export const transcriptMd = (o: {
   topics?: readonly Topic[]; // Mistral's topics (headings = 'topics')
   overview?: string; // what the user's prompt asked Mistral for, under the title
   speakers?: Record<string, string>; // 1.5: real names from the linked note
+  note?: string; // 1.6: the linked handwritten page ("Weekly team · p. 3")
 }): string => {
   const {tr} = o;
   const topics = [...(o.topics ?? [])].sort((a, b) => a.at - b.at);
@@ -299,6 +401,7 @@ export const transcriptMd = (o: {
           )} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
         ]
       : []),
+    ...(o.note !== undefined ? [`note: ${q(o.note)}`] : []),
     ...(o.durationS !== null ? [`duration: "${clock(o.durationS)}"`] : []),
     ...(parts > 1 ? [`parts: ${parts}`] : []),
     `transcription_engine: ${o.model}`,
@@ -348,8 +451,9 @@ export const transcriptMd = (o: {
     lastEnd = sg.end;
   }
   const body: string[] = [];
-  if (o.overview !== undefined && o.overview.trim() !== '') {
-    body.push('## Overview', '', o.overview.trim(), '');
+  const overview = dropEmptyHeadings(o.overview ?? '');
+  if (overview !== '') {
+    body.push('## Overview', '', overview, '');
     // no heading would follow: the transcript gets one of its own
     if (mode === 'none' || (mode === 'time' && sectionS <= 0)) {
       body.push('## Transcript', '');
@@ -550,4 +654,35 @@ export const parseTopics = (
     overview: typeof r.overview === 'string' ? r.overview.trim() : '',
     ...(speakers !== undefined ? {speakers} : {}),
   };
+};
+
+// 1.7: speakers renamed in a transcript corrected by hand: their labels
+// ("**Alice** (00:12): …", "## 03:12 · Alice") change, names swapped at
+// once (Alice ↔ Karim) included. `names`: old name → new name.
+export const renameSpeakerLabels = (
+  md: string,
+  names: Readonly<Record<string, string>>,
+): string => {
+  const pairs = Object.entries(names).filter(([a, b]) => a !== b && a !== '');
+  if (pairs.length === 0) {
+    return md;
+  }
+  const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let out = md;
+  // through placeholders, so a swap does not rename twice
+  pairs.forEach(([a], i) => {
+    out = out
+      .replace(
+        new RegExp(`\\*\\*${esc(a)}\\*\\* \\(`, 'g'),
+        `**\u0000${i}\u0000** (`,
+      )
+      .replace(
+        new RegExp(`^(## \\d+:\\d{2}(?::\\d{2})? · )${esc(a)}$`, 'gm'),
+        `$1\u0000${i}\u0000`,
+      );
+  });
+  pairs.forEach(([, b], i) => {
+    out = out.split(`\u0000${i}\u0000`).join(b);
+  });
+  return out;
 };

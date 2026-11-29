@@ -1,4 +1,4 @@
-// v0.10.0: what runs after every export, when ticked in Settings → Backup:
+// v0.10.0: what runs after every export, when ticked in Settings → Export & backups:
 // first the plugin's memory is backed up to MyStyle/Plugins/SuperIndex/backup,
 // then the internal storage is copied to the SD card (the fresh backup with
 // it). A failure here never turns the export into a failure: it is reported
@@ -109,7 +109,7 @@ export const backupAfterExport = async (
             c.stale.length
           } files no longer on the tablet (${Math.round(
             (100 * c.stale.length) / c.files,
-          )} % of the backup): not moved, see Backups → Clean up`,
+          )} % of the backup): not moved, see Settings → Export & backups → Clean up`,
         );
         return;
       }

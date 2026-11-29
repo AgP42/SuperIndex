@@ -20,9 +20,11 @@ export const davUrl = (path: string): string =>
     .join('/');
 
 // The backup folder inside the chosen kDrive.
-// The backup folder inside the chosen kDrive (its name: Settings → Backups).
-export const backupDir = (drive: string, folder: string = KDRIVE_FOLDER): string =>
-  `/${drive}/${folder}`;
+// The backup folder inside the chosen kDrive (its name: Settings → Export & backups).
+export const backupDir = (
+  drive: string,
+  folder: string = KDRIVE_FOLDER,
+): string => `/${drive}/${folder}`;
 
 export const parseAuth = (o: unknown): KDriveAuth | null => {
   if (o === null || typeof o !== 'object') {
@@ -50,9 +52,9 @@ export const PROPFIND_BODY =
   '</d:prop></d:propfind>';
 
 const num = (xml: string, tag: string): number | null => {
-  const m = new RegExp(
-    `<(?:[A-Za-z0-9]+:)?${tag}[^>]*>\\s*(-?\\d+)\\s*<`,
-  ).exec(xml);
+  const m = new RegExp(`<(?:[A-Za-z0-9]+:)?${tag}[^>]*>\\s*(-?\\d+)\\s*<`).exec(
+    xml,
+  );
   return m ? Number(m[1]) : null;
 };
 

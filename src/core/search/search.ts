@@ -1,6 +1,7 @@
 // Search over what the export already holds (v0.6): the Mistral transcripts
 // of each page, and the names of every folder and file under Note and
 // Document. Pure: the native side loads the data, this module matches it.
+import {pageKeyTime, recordingTime, stampOf} from '../util/pageDate';
 import {findAlt, isWordChar, matchesTerms, type Query} from './query';
 
 // fold() for texts, keeping ONE character per character so a match index in
@@ -134,7 +135,11 @@ export const searchNames = (
   names: readonly NameEntry[],
   rel: (path: string) => string,
 ): NameEntry[] => {
-  if (q.terms.length === 0 && q.note.length === 0 && q.folder.length === 0) {
+  // a d: search is about pages: names have no date
+  if (
+    q.dates.length > 0 ||
+    (q.terms.length === 0 && q.note.length === 0 && q.folder.length === 0)
+  ) {
     return [];
   }
   if (q.terms.length === 0 && q.note.length === 0) {
@@ -255,15 +260,22 @@ export const searchText = (
 ): {groups: TextGroup[]; total: number; truncated: boolean} => {
   const groups: TextGroup[] = [];
   let total = 0;
-  if (!q.terms.some(t => !t.neg)) {
+  const dated = q.dates.length > 0;
+  if (!q.terms.some(t => !t.neg) && !dated) {
     return {groups, total, truncated: false};
   }
+  // 1.11: a page's creation time (its id), a recording's start
+  const when = (d: TextDoc, p: TextPage): number | null =>
+    d.audio ? recordingTime(d.path) : d.doc ? null : pageKeyTime(p.key);
+  const inDates = (t: number | null): boolean =>
+    t !== null && q.dates.every(r => t >= r.from && t < r.to);
   for (const d of sortedDocs(docs)) {
     if (!pathOk(q, d.path, false)) {
       continue;
     }
     const pages = d.pages
       .filter(p => matchesTerms(q.terms, p.folded))
+      .filter(p => !dated || inDates(when(d, p)))
       .sort((a, b) => (a.p ?? 1e9) - (b.p ?? 1e9));
     if (pages.length === 0) {
       continue;
@@ -276,12 +288,18 @@ export const searchText = (
         ...(d.private ? {private: true} : {}),
         ...(d.audio ? {audio: true} : {}),
         ...(d.doc ? {doc: d.doc} : {}),
-        hits: pages.slice(0, room).map(p => ({
-          key: p.key,
-          p: p.p,
-          snippet: snippet(q, p.text, p.folded),
-          ...(p.local ? {local: true} : {}),
-        })),
+        hits: pages.slice(0, room).map(p => {
+          const t = dated ? when(d, p) : null;
+          const sn = snippet(q, p.text, p.folded);
+          return {
+            key: p.key,
+            p: p.p,
+            // searched by date: the date shown first
+            snippet:
+              t !== null ? [{s: `${stampOf(t)} · `, hit: true}, ...sn] : sn,
+            ...(p.local ? {local: true} : {}),
+          };
+        }),
       });
     }
   }

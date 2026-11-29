@@ -23,123 +23,111 @@ them on.
 
 ## The floating window
 
-The toolbar button **Export & Search** opens a floating window above the note. You can
-move it, resize it from its bottom-right corner ◢, put it full screen with ⛶ (❐ to come
-back), and keep turning pages underneath.
+Two toolbar buttons open one floating window above the note: **Export all** (the
+Export tab) and **Search** (keyboard ready). You can move it, resize it from its
+bottom-right corner ◢, put it full screen with ⛶ (❐ to come back), and keep turning
+pages underneath.
 
-- **Export:** what changed since the last export, then **Do all**, with
-  its progress and the backups that follow. One line per note, recording and backup;
-  under them the time spent on the current step and, once its pace is known, the time
-  left. **Stop** stops after the page, part or file in progress. At the end, one line
-  per subject with OK or Warning.
-- **Search:**
-  - in the transcripts and in the tablet's reading of the pages, grouped by note;
-  - in the names of every folder and file of Note and Document.
+- **Export:** the notes and recordings to do, by name, then **▶ Do all** with what it
+  can cost at most. Do all copies the recordings from the mic first (the mic can then
+  be unplugged), exports the notes, transcribes the recordings, writes the change
+  package, then runs the backups. Every step is listed from the start; **Stop** stops
+  after the page, part or file in progress. At the end, a report (one line per
+  subject) and **OK - Close**.
+- **Recordings ›:** what waits for you (several notes stamped near a recording, none,
+  a linked page not found, Voxtral repeating itself), the new ones (Ignore), and the
+  transcribed ones (tap to read).
+- **Search:** in the transcripts and the tablet's reading of the pages, grouped by
+  note, and in the names of every folder and file of Note and Document.
+  **By date:** the 📅 shortcuts (Today, Yesterday, 7 days, 30 days) or `d:2026-11-21`,
+  `d:21/11`, `d:2026-11`, `d:2026-11-01..2026-11-15`, `d:week`… list the pages created
+  then; add words to narrow (`d:week budget`). The tablet stamps every page with its
+  creation time, old pages too; a recording is dated by its start.
 
-  Touching a text result opens the **reader**: the transcript at the page found, the
-  words searched in bold. ▲ ▼ turn a screen; ☰ lists the headings to jump to;
-  **Open p. N** opens the note itself. ⧉ copies the section at the top of the screen
-  (a page, a chapter, a time) or the whole file (paste it with a long press). A `.md`
-  or `.txt` file found by name opens in the reader too (the tablet cannot open them).
+  A result opens the **reader**: the transcript at the page found, the words searched
+  in bold. ▲ ▼ turn a screen; ☰ lists the headings; **Open p. N** opens the note
+  itself. ⧉ copies a section or the whole file, and corrects: **Correct this section**
+  (a page of a note's transcript, or a passage of a recording), **Speakers** (rename
+  them everywhere), **Delete this transcript…** (a recording: for good, or to
+  transcribe again). A correction is the same everywhere (the plugin, the tablet, the
+  export, the PC through the change package) and is never rebuilt over.
 
 ## What an export writes
 
-One root folder, `EXPORT/SuperIndex/` by default (Settings → Export folder):
+One root folder, `EXPORT/SuperIndex/` by default (Settings → Export & backups):
 
 ```
 SuperIndex/
-  EXPORT_INDEX.md                  index of every notebook, document and recording
-  README_COPILOT.md                how the folder is organised, for an AI assistant
   EXPORT_FULL/
+    EXPORT_INDEX.md                index of every notebook, document and recording
+    README_COPILOT.md              how the folder is organised, for an AI assistant
     Notes/                         mirrors Note/ on the tablet
-      Pro/Réunion/
-        Réunion_Mistral.md         transcript: front matter, then "## Page N" sections
-        pages/Réunion_p001.png     one image per page
+      Pro/Meeting/
+        Meeting_Mistral.md         transcript: front matter, then "## Page N" sections
+        Meeting_2026-11-25_1430_Voxtral.md   a recording linked to this note
+        pages/Meeting_p001.png     one image per page
       Audio/
-        2026-11-19_1427_Voxtral.md copy of a recording's transcript
+        2026-11-19_1427_Voxtral.md a recording linked to no note
     Documents/                     the PDF and EPUB texts made up to 1.3 (kept, no longer updated)
-  EXPORT_CHANGES/
-    2026-11-19_0915/               one change package per export
+  EXPORT_CHANGES/                  what changed since you last took it to the PC
+    CHANGES.md  APPLY_CHANGES.bat  README_COPILOT.md  EXPORT_INDEX.md
+    Notes/…                        only the files that changed
 ```
 
-- **Recordings' transcripts are sources**, like notes: they are written to `Note/Audio/`
-  on the tablet (flat, not a setting), and Search opens them there. The export keeps a
-  copy in `EXPORT_FULL/Notes/Audio/`.
+- **Recordings:** a recording is linked by itself to the handwritten page stamped
+  within 15 minutes of its start (when there is only one), and the link follows that
+  page if it moves to another note. Its transcript is written to `Note/Audio/` on the
+  tablet; the export keeps a copy next to the linked note (else in `Notes/Audio/`).
+  Mistral names the speakers from the note; rename them in the reader.
 - **Documents** (PDF, EPUB) are no longer read since 1.4: the texts made by earlier
-  versions stay in `EXPORT_FULL/Documents/` and in Search; the backups still copy the
-  files themselves.
-- **Build the .md**, the same for notes and recordings:
-  - tick the header fields; keep or drop the introduction, the blank pages and the
-    page-image links;
-  - line breaks inside a paragraph (a handwritten line, a Voxtral segment): as written,
-    kept, a paragraph each, or joined;
-  - optionally a template (`template-notes.md`, `template-audio.md`, editable in the
-    plugin);
-  - recordings' headings: every N minutes, at each speaker, at the topics Mistral finds
-    (with your own instructions in `audio-prompt.md`, e.g. an overview), or none;
-  - **Show 1 example** shows the newest file as the rules would write it; **Rebuild
-    every .md** applies them to the files already written, without Mistral (they go
-    to a change package too).
+  versions stay in `EXPORT_FULL/Documents/` and in Search.
 - **File names never change.** Each export replaces the previous version.
-- **The transcript's front matter** gives the note's path on the tablet, the date it last
-  changed (`note_modified`) and the export date.
-- **Mistral:**
-  - Each page is sent once to the model you choose, with the tablet's own reading as a
-    hint and your glossary. Unchanged pages are reused from the plugin's memory.
-  - The glossaries are edited in the plugin (Transcript pages) and saved in
-    `MyStyle/Plugins/SuperIndex/` (`glossary.txt`, `audio-glossary.txt`), where a PC
-    can edit them too, like `prompt.md`.
-  - Up to 3 Mistral API keys, each with your own name (an account, a budget…), are
-    pasted in Settings → Account. The one ticked is used; switch with one tap there or
-    at the top of the window's Export tab (the journal says which key each run used).
-    They stay inside the plugin: not visible over USB, not synced, never in a backup.
+- **Mistral:** each page is sent once to the model you choose, with the tablet's own
+  reading as a hint and your glossary; unchanged pages are reused. Up to 3 named
+  Mistral API keys (Settings → Accounts), kept inside the plugin only.
 - **The tablet's reading.** At each export the tablet reads every changed page of the
-  notes exported (an excluded note is never read), and the plugin keeps the text. A note with real-time recognition
-  already holds it. Other pages take about 15 s each, so each export gives this at most
-  5 minutes; the next exports read the rest.
-- **Change packages** (on by default): each export also writes a package with only what
-  it changed, in `EXPORT_CHANGES/` of the root:
-
-  ```
-  EXPORT_CHANGES/
-    2026-11-19_0915/
-      CHANGES.md                 files added or updated, and files deleted
-      EXPORT_INDEX.md            the full index, up to date
-      <the root's tree, with only the files this export wrote>
-  ```
-
-  Copy a package over the PC's copy of the root (for example the OneDrive folder
-  Copilot reads). Then delete there the files listed under "Deleted", and delete the
-  package over USB. The plugin never deletes packages, and they are never copied to the
-  SD card or kDrive.
+  notes exported (an excluded note is never read), at most 5 minutes per export.
+- **Each page in the notes' .md** starts with its image, as Obsidian embeds it
+  (`![[pages/Meeting_p001.png|400]]`: shown small, a tap opens it), then a line with
+  its creation date, its star and its keywords from the tablet
+  (`> Page created 2026-11-21 14:20 · ⭐ Starred page · Keywords: budget`); the header
+  lists `starred_pages` and `keywords`.
+- **The change package:** every export completes `EXPORT_CHANGES/`. On the PC, run
+  `APPLY_CHANGES.bat` (`APPLY_CHANGES.bat test` first shows what it would do): it
+  deletes and copies the changes into your PC copy of the folder you chose (e.g.
+  `Notes/Pro`, Settings → PC Pro & Copilot), never anything outside it. Then delete or
+  empty `EXPORT_CHANGES` on the tablet. It is never copied to the SD card or kDrive.
+- **Checking the PC copy, now and then:** `EXPORT_FULL/CHECK_PC_COPY.bat` (with your
+  PC settings in it). Copy it to a local folder on the PC with the folder it checks
+  (e.g. `Notes\Pro`), run it: it compares every file (size, then SHA-256) with the PC
+  copy, lists what is missing, different or only on the PC, and offers to copy and to
+  delete, never outside the PC copy. It runs PowerShell (a batch file alone cannot
+  compare contents).
 - **A journal** (`SuperIndex-log.txt` in `MyStyle/Plugins/SuperIndex/`) records each
   step with its duration. Read it over USB when something is slow or fails.
 
 ## Settings
 
-The settings screen is the flow itself: two branches, the notes and the recordings,
-then the common output and what both share. A box with › opens its page; "automatic"
-boxes have nothing to set.
+Six categories, in a rail on the left (as the tablet's own settings):
 
-```
-          Which notes ›                      Which recordings ›
-          .note                              Prepare ›
-          Tablet reading
-          Page images ›
-          Transcript › (Mistral)             Transcript › (Voxtral)
-          Build the .md ›                    Build the .md ›
-                           Export folder ›
-                 (index & README, change package)
-                              Backups ›
-          (plugin cache, SD card, kDrive, folders to back up)
-                     Account, tools & display ›
-```
+- **Notes:** which notes (unticked = private, never read), page images, the Mistral
+  transcript (model, glossary, instructions).
+- **Recordings:** where they are (the DJI Mic, folders), the .aac kept, Voxtral (model,
+  language, speakers, glossary).
+- **Page layout (.md):** header fields, line breaks, introduction, blank pages, image
+  links, templates, the recordings' headings (time, speaker, topics); Show 1 example,
+  Rebuild every .md.
+- **Export & backups:** the export folder and its clean-up, the plugin cache, the SD
+  card, kDrive, the folders backed up, Check and the bins.
+- **PC Pro & Copilot:** the change package, the folder copied to the PC and its Windows
+  path, the README for Copilot.
+- **Accounts:** the Mistral keys, the kDrive account, the text size.
 
 ## Backup
 
-Settings → **Backups**, in four parts: Plugin cache backup, SD card backup, kDrive
-backup, Choose folders to backup. Each copy can run by hand, or after every export when
-it is ticked, in this order:
+Settings → **Export & backups**, in four parts: Plugin cache backup, SD card backup, kDrive
+backup, Choose folders to backup. Each one runs after every export when it is ticked
+(the plugin cache backup is ticked by default), in this order:
 
 1. **Cache backup.** The plugin's memory goes to `MyStyle/Plugins/SuperIndex/backup/`:
    every page Mistral transcribed, the tablet's reading of every page, the list of
@@ -149,15 +137,15 @@ it is ticked, in this order:
    back. The Mistral keys and the kDrive password are never included.
 
    After a reinstall the plugin sees its backup: it restores your settings, asks you to
-   check them (**They are right**, on the first page of Settings) and to import the
+   check them (**They are right**, at the top of every Settings category) and to import the
    backup, and until then it exports and copies nothing. A backup belongs to the install
    that made it: a new install cannot overwrite it before importing it.
 2. **SD card copy.** The folders you tick go to `<SD card>/<folder>/` (its name is set
    at the top of the SD card part), with the same tree. **Check the card** only counts
-   what is missing; **Copy** copies; **Stop** stops.
+   what is missing, then **Copy the N** copies it; **Stop** stops.
 3. **kDrive upload.** The same folders go to `<your kDrive>/<folder>/` (name set at the
    top of the kDrive part) over
-   WebDAV, with an Infomaniak application password. **Test** checks every operation and
+   WebDAV, with an Infomaniak application password (Settings → Accounts). **Test** checks every operation and
    writes `MyStyle/Plugins/SuperIndex/kdrive-test.log` (never the password).
 
 On the SD card and on kDrive, only new and modified files are copied and nothing is

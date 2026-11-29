@@ -5,7 +5,12 @@ import {
   backupStepNames,
   type ReportLine,
 } from './afterExport';
-import {noteChanges, resetChanges, writeChangePackage} from './changePackage';
+import {
+  noteChanges,
+  resetChanges,
+  setPackageRun,
+  writeChangePackage,
+} from './changePackage';
 import {PluginFileAPI, PluginNoteAPI} from 'sn-plugin-lib';
 import {overlayModule} from './overlayModule';
 import {
@@ -55,21 +60,26 @@ import {
   markFailed,
   preparedRecs,
   prepareGroup,
+  SilentError,
   transcribeRec,
 } from './audio';
-import {type AudioRec} from './audioStore';
+import {readAudioState, type AudioRec} from './audioStore';
+import {followLinks, notePagesOnce} from './noteLinks';
+import {audioExportCopy, readAudioData, writeAudioMd} from './audioMd';
 import {isExcluded} from '../core/export/exclude';
 import {StoppedError, shareListing} from './sdCopy';
 import {resultNumber} from './hostApi';
 import {markJobEnd, ownWorkRunning} from './jobClock';
-import {groupStem, type AudioGroup} from '../core/audio/group';
+import {groupStem} from '../core/audio/group';
+import {EUR_PER_USD} from '../core/audio/voxtral';
+import {pageIdTime, stampOf} from '../core/util/pageDate';
 import {currentFilePath} from './docText';
 import {invalidateNoteCache, readNoteSnapshot} from './noteTranscripts';
 import {refreshNames, reloadAudioTexts} from './searchSource';
 import {pageInk, recognizePage} from './localOcr';
 import {HostUnavailable, succeeded, withTimeout} from './hostApi';
 import {journal, openJournal} from './journal';
-import {writeExportIndex} from './exportIndex';
+import {writeExportIndex, writePcGuides} from './exportIndex';
 import {heartbeatAcquire, heartbeatRelease} from './hybridSleep';
 import {keepAwakeAcquire, keepAwakeRelease} from './keepAwake';
 import {mergeTyped} from '../core/export/txt';
@@ -107,14 +117,6 @@ export type JobRequest = {
   localOnly: boolean;
 };
 
-// What runs after a job's work (SuperIndex 1.1.3: each block of the window
-// does its own step; only "Do all" chains everything).
-type After = {pkg: boolean; backups: boolean};
-const BOTH: After = {pkg: true, backups: true};
-const PKG_ONLY: After = {pkg: true, backups: false};
-const NONE: After = {pkg: false, backups: false};
-let pending: After = BOTH; // for the next runJob (set by startNewAndModified)
-
 // The tablet's handwriting recognition takes ~15 s a page (measured in
 // SuperSearch) on notes without real-time recognition. Each export gives it
 // this much time; the pages left are read by the next exports.
@@ -147,6 +149,10 @@ export type JobState = {
   batch: {rows: BatchRow[]} | null; // a batch export: its notes
   failed: string[]; // batch: notes not exported, with the reason
   retry: boolean; // v0.5.0: something failed or was cut short — retryJob() continues
+  // 1.6: what Do all does after the notes, listed from the start: the
+  // recordings, the change package, then the backups
+  audio: BatchRow[];
+  pkg: BatchRow[];
   backup: BatchRow[]; // v0.11.0: the backups after the export (cache, SD card)
   report: ReportLine[]; // 1.3.11: the end of a run, one line per subject
 };
@@ -175,9 +181,20 @@ const IDLE: JobState = {
   failed: [],
   retry: false,
   report: [],
+  audio: [],
+  pkg: [],
   backup: [],
 };
 let state: JobState = IDLE;
+
+const waitingRow = (name: string): BatchRow => ({
+  name,
+  pages: 0,
+  state: 'waiting',
+  frac: 0,
+  secs: null,
+  error: '',
+});
 // What "Retry" runs: the same export again (its unchanged parts, pages and
 // transcripts are reused, so only what is missing is redone), or the notes
 // of a batch that failed, were not reached, or lost Mistral pages.
@@ -1014,6 +1031,14 @@ const exportOne = async (
                 : undefined,
             notePath: req.path.replace(/^\/storage\/emulated\/0\//, ''),
             image: s.png ? p => pagePngName(base, p, n) : undefined,
+            // 1.10: the tablet's stars and keywords
+            stars: snap.stars,
+            keywords: snap.kws,
+            // 1.11: when the page was created (its id, kept by the tablet)
+            created: p => {
+              const t = pageIdTime(snap.ids.get(p));
+              return t === null ? undefined : stampOf(t);
+            },
           }),
         ),
       );
@@ -1073,13 +1098,9 @@ const runJob = async (
   work: (s: Settings, ctx: Ctx, t0: number) => Promise<void>,
   first: Partial<JobState>,
   units: (s: Settings) => number,
-  // What follows the work: the change package, the backups (ticked in
-  // Settings). By default what the caller set with nextSteps(), else both.
-  after?: After,
 ): Promise<void> => {
   // 1.3.19: never while Settings rebuilds the .md files (the same files)
   if (ownWorkRunning() !== '') {
-    pending = BOTH;
     withAudio = false;
     retryRun = null;
     set({
@@ -1091,8 +1112,6 @@ const runJob = async (
     });
     return;
   }
-  const steps = after ?? pending;
-  pending = BOTH;
   // what this run was asked to do besides its work (a Retry asks the same)
   const wantAudio = withAudio;
   const t0 = Date.now();
@@ -1106,14 +1125,13 @@ const runJob = async (
   // private note would be sent to Mistral and written to the export
   if (settingsBroken()) {
     withAudio = false;
-    pending = BOTH;
     set({
       ...IDLE,
       ...first,
       phase: 'error',
       step: '',
       message: settingsDamaged()
-        ? '⚠️ The settings were restored from the backup or reset (a reinstall, or a damaged file): nothing is exported yet. Open Settings (⚙): check them, above all the private notes, then tap "They are right". After a reinstall, also import the backup (Backups → Plugin cache backup → Import backup), so nothing is paid twice.'
+        ? '⚠️ The settings were restored from the backup or reset (a reinstall, or a damaged file): nothing is exported yet. Open Settings (⚙): check them, above all the private notes, then tap "They are right". After a reinstall, also import the backup (Export & backups → Plugin cache backup → Import backup), so nothing is paid twice.'
         : '⚠️ The settings could not be read (settings.json): nothing is exported. Close and reopen the plugin.',
     });
     return;
@@ -1142,6 +1160,11 @@ const runJob = async (
     since: Date.now(),
     ...first,
   });
+  // 1.6: the steps after the work are listed from the start
+  set({
+    pkg: s.changes ? [waitingRow('Change package')] : [],
+    backup: backupStepNames(s).map(([, name]) => waitingRow(name)),
+  });
   await openJournal(USER_DIR).catch(() => undefined);
   const keyName = (await getApiKey().catch(() => null))?.source;
   await journal(
@@ -1159,28 +1182,24 @@ const runJob = async (
   let pkgFailed = false;
   try {
     resetChanges();
-    // "Do all" (1.1.5): the recordings FIRST, so the mic can be unplugged
-    // early; then the notes.
-    let audio: {note: string; failed: string[]} | null = null;
-    if (withAudio && s.audioInExport && !stopAsked) {
-      withAudio = false;
-      audio = await audioBeforeNotes(s, t0);
-    }
+    setPackageRun(true); // what is written now goes in this run's package
+    // "Do all" (1.6): the mic is copied FIRST, so it can be unplugged early;
+    // then the notes; then the recordings are transcribed, so a recording
+    // finds the stamped page of a note written in the same run.
+    const audioRun = withAudio && !stopAsked;
     withAudio = false;
-    if (audio !== null && audio.note !== '') {
-      report(audio.failed.length === 0, audio.note);
-    }
-    if (audio !== null) {
+    let prepFailed: string[] = [];
+    if (audioRun) {
+      prepFailed = await prepareRecordings(s);
       // the notes' own clock: the time spent on the recordings is not theirs
       eta = makeEta();
       set({leftS: null, since: Date.now(), done: 0, total});
     }
     await work(s, ctx, t0);
-    // the work's own line (notes, or the recordings of "Transcribe")
+    // the work's own line (the notes)
     {
       const head = state.message.split('\n')[0].replace(/^.*? — /, '');
-      // a backups-only run says its own lines (one per backup)
-      if (head !== '' && !/^Backups?\b|^No backup/.test(head)) {
+      if (head !== '') {
         const again = retryRun as (() => boolean) | null;
         report(
           state.phase === 'done' && state.failed.length === 0 && again === null,
@@ -1188,22 +1207,59 @@ const runJob = async (
         );
       }
     }
-    if (audio !== null && audio.note !== '') {
-      set({
-        message: `${state.message}\n${audio.note}`,
-        failed: [...state.failed, ...audio.failed],
-      });
+    if (audioRun) {
+      // its stages run the bar again: the work's end (done, error) is kept
+      const end = {phase: state.phase};
+      // the notes' pages are read once for every recording of the run
+      const audio = await notePagesOnce(() =>
+        transcribeRecordings(s, t0, prepFailed),
+      );
+      set({phase: end.phase, step: ''});
+      if (audio.note !== '') {
+        report(audio.failed.length === 0, audio.note);
+        set({
+          message: `${state.message}\n${audio.note}`,
+          failed: [...state.failed, ...audio.failed],
+        });
+      }
     }
     // v0.15.0: the change package of this export (even a stopped one: what
     // it wrote is in the export folder), before the backups.
-    if (steps.pkg && s.changes) {
+    if (s.changes) {
       const end = {phase: state.phase, message: state.message};
-      stage('Writing the change package…', {done: 0, total: 0});
+      const tp = Date.now();
+      stage('Writing the change package…', {
+        done: 0,
+        total: 0,
+        pkg: state.pkg.map(r => ({...r, state: 'running'})),
+      });
+      // null: nothing changed for the PC (no package), or it failed
+      let threw = false;
       const pkg = await writeChangePackage(s, t0, first.note ?? '').catch(e => {
         warn(TAG, `change package: ${(e as Error).message}`);
+        threw = true;
         return null;
       });
-      pkgFailed = pkg !== null && pkg.failed > 0;
+      pkgFailed = threw || (pkg !== null && pkg.failed > 0);
+      // its README and index for the PC (the folder copied there)
+      await writePcGuides(s).catch(() => undefined);
+      // what is written from now on (a correction during the backups) goes
+      // in a package of its own, not in this one, already written
+      setPackageRun(false);
+      set({
+        pkg: state.pkg.map(r => ({
+          ...r,
+          state: pkgFailed ? 'failed' : 'done',
+          secs: Math.round((Date.now() - tp) / 1000),
+          error: threw
+            ? 'could not be written'
+            : pkg === null
+            ? 'nothing new'
+            : pkg.failed > 0
+            ? `${pkg.failed} not copied`
+            : plural(pkg.set.written.length, 'file'),
+        })),
+      });
       if (pkg !== null) {
         report(
           !pkgFailed,
@@ -1213,7 +1269,7 @@ const runJob = async (
             pkg.failed > 0 ? `, ${pkg.failed} NOT copied` : ''
           }`,
         );
-      } else {
+      } else if (threw) {
         report(false, 'Change package: could not be written');
       }
       set({
@@ -1232,9 +1288,8 @@ const runJob = async (
               })`,
       });
     }
-    // v0.10.0: then the backups ticked in Settings → Backup (not after Stop).
+    // v0.10.0: then the backups ticked in Settings → Export & backups (not after Stop).
     if (
-      steps.backups &&
       (s.autoCacheBackup || s.autoSdCopy || s.autoKDrive) &&
       state.phase !== 'stopped' &&
       !stopAsked
@@ -1242,18 +1297,7 @@ const runJob = async (
       const end = {phase: state.phase, message: state.message};
       const keys = backupStepNames(s);
       const bkEta = makeEta();
-      stage('Backing up…', {
-        done: 0,
-        total: 1000,
-        backup: keys.map(([, name]) => ({
-          name,
-          pages: 0,
-          state: 'waiting',
-          frac: 0,
-          secs: null,
-          error: '',
-        })),
-      });
+      stage('Backing up…', {done: 0, total: 1000});
       // the SD card and kDrive copies share one listing of the storage
       shareListing(true);
       const said = await backupAfterExport(
@@ -1303,15 +1347,14 @@ const runJob = async (
     });
     report(false, `Export failed: ${userMessage(e)}`);
   } finally {
+    setPackageRun(false);
     await flushExportLog().catch(() => false);
     markJobEnd(); // what the window shows of notes and documents is redone
-    // 1.3.5: a Retry does what this run was asked to do after its work
-    // (a "notes only" run: the package, never the backups)
+    // 1.3.5: a Retry does what this run was asked to do besides its work
     // (retryRun is set by the work, which TypeScript cannot see)
     const again = retryRun as (() => boolean) | null;
     if (again !== null) {
       retryRun = () => {
-        pending = steps;
         withAudio = wantAudio;
         return again();
       };
@@ -1328,6 +1371,18 @@ const runJob = async (
     }
     await keepAwakeRelease();
     await heartbeatRelease();
+    // 1.6: a step listed at the start but never reached (a Stop, an error)
+    const settle = (rows: BatchRow[]): BatchRow[] =>
+      rows.map(r =>
+        r.state === 'waiting' || r.state === 'running'
+          ? {...r, state: 'stopped'}
+          : r,
+      );
+    set({
+      audio: settle(state.audio),
+      pkg: settle(state.pkg),
+      backup: settle(state.backup),
+    });
     // v0.15.1: say at a glance whether everything went well.
     const ok =
       state.phase === 'done' &&
@@ -1594,13 +1649,11 @@ export const startBatch = (notes: readonly BatchNote[]): boolean => {
   return true;
 };
 
-// v0.5.0 "Export new & modified" (second toolbar button): the panel shows
-// the search, then the batch — or says that everything is up to date.
-// mode 'all' ("Do all"): the notes, the prepared recordings, the change
-// package, then the backups. 'notes': the notes and the package only.
+// "Do all": the panel shows the search, then the run (the recordings copied
+// from the mic, the notes, the recordings transcribed, the change package,
+// the backups), or says that everything is up to date.
 export const startNewAndModified = (
   find: () => Promise<BatchNote[]>,
-  mode: 'all' | 'notes' = 'all',
 ): boolean => {
   if (state.phase === 'running') {
     return false;
@@ -1610,10 +1663,9 @@ export const startNewAndModified = (
   // the recordings and documents steps are armed only when the run really
   // starts (below), never by a scan that fails or is stopped
   const arm = (): void => {
-    withAudio = mode === 'all';
+    withAudio = true;
   };
   withAudio = false;
-  pending = mode === 'all' ? BOTH : PKG_ONLY;
   set({
     ...IDLE,
     phase: 'running',
@@ -1666,7 +1718,7 @@ export const startNewAndModified = (
         return;
       }
       looking = 0;
-      retryRun = () => startNewAndModified(find, mode);
+      retryRun = () => startNewAndModified(find);
       set({
         ...IDLE,
         phase: 'error',
@@ -1681,53 +1733,37 @@ export const startNewAndModified = (
 
 // ---- Audio (SuperIndex 1.1) -------------------------------------------------
 
-// Set by "Export new & modified": its job also transcribes the prepared
-// recordings (Settings → Audio, when ticked).
+// Set by "Do all" when its run starts: the recordings are copied first and
+// transcribed after the notes.
 let withAudio = false;
-
-// "Back up now": the backups ticked in Settings, alone.
-export const startBackups = (): boolean => {
-  if (state.phase === 'running') {
-    return false;
-  }
-  stopAsked = false;
-  runJob(
-    async s => {
-      const any = s.autoCacheBackup || s.autoSdCopy || s.autoKDrive;
-      set({
-        phase: 'done',
-        step: '',
-        message: any
-          ? 'Backups'
-          : 'No backup is ticked: tick them in Settings → Backups.',
-      });
-    },
-    {note: 'Backups', batch: {rows: []}},
-    () => 0,
-    {pkg: false, backups: true},
-  ).catch(() => undefined);
-  return true;
-};
 
 // Transcribes recordings one after the other; a failure does not stop the
 // others (the recording stays prepared and is tried again next time).
 const transcribeAll = async (
   s: Settings,
   recs: readonly AudioRec[],
-): Promise<{done: number; failed: string[]; usd: number; warns: string[]}> => {
-  const out = {done: 0, failed: [] as string[], usd: 0, warns: [] as string[]};
-  let rows: BatchRow[] = recs.map(r => ({
-    name: `🎙 ${r.stem}`,
-    pages: 0,
-    state: 'waiting',
-    frac: 0,
-    secs: null,
-    error: '',
-  }));
+): Promise<{
+  done: number;
+  failed: string[];
+  usd: number;
+  warns: string[];
+  silent: number;
+}> => {
+  const out = {
+    done: 0,
+    failed: [] as string[],
+    usd: 0,
+    warns: [] as string[],
+    silent: 0,
+  };
+  // after the rows already there (the copy from the mic)
+  const head = state.audio.filter(r => !r.name.startsWith('🎙 Recording'));
+  let rows: BatchRow[] = recs.map(r => waitingRow(`🎙 Recording ${r.stem}`));
   const row = (i: number, patch: Partial<BatchRow>): BatchRow[] => {
     rows = rows.map((r, k) => (k === i ? {...r, ...patch} : r));
-    return rows;
+    return [...head, ...rows];
   };
+  set({audio: [...head, ...rows]});
   // the pace by audio seconds (an unknown length counted as 10 min); the
   // bar and the time left move when a recording is finished
   const weight = recs.map(r => Math.max(1, r.seconds ?? 600));
@@ -1745,7 +1781,7 @@ const transcribeAll = async (
     }
     const t = Date.now();
     set({
-      batch: {rows: row(i, {state: 'running'})},
+      audio: row(i, {state: 'running'}),
       step: `Recording ${i + 1}/${recs.length} · ${r.stem}`,
     });
     try {
@@ -1764,14 +1800,17 @@ const transcribeAll = async (
         out.warns.push(`${r.stem}: ${d.warn}`);
       }
       set({
-        batch: {
-          rows: row(i, {
-            state: 'done',
-            frac: 1,
-            secs: Math.round((Date.now() - t) / 1000),
-            error: d.warn !== '' ? '⚠ end may be missing' : '',
-          }),
-        },
+        audio: row(i, {
+          state: 'done',
+          frac: 1,
+          secs: Math.round((Date.now() - t) / 1000),
+          error:
+            d.warn === ''
+              ? ''
+              : d.warn.startsWith('Voxtral repeated')
+              ? '⚠ some text missing'
+              : '⚠ end may be missing',
+        }),
       });
     } catch (e) {
       // 1.3.5: a Stop between two parts is a stop (the recording stays
@@ -1779,27 +1818,38 @@ const transcribeAll = async (
       if (e instanceof StoppedError) {
         await journal(`  stopped ${r.stem}`, true).catch(() => undefined);
         set({
-          batch: {
-            rows: row(i, {
-              state: 'stopped',
-              secs: Math.round((Date.now() - t) / 1000),
-            }),
-          },
+          audio: row(i, {
+            state: 'stopped',
+            secs: Math.round((Date.now() - t) / 1000),
+          }),
         });
         break;
+      }
+      if (e instanceof SilentError) {
+        out.silent++;
+        await journal(
+          `  ${r.stem}: nothing heard (not sent again)`,
+          true,
+        ).catch(() => undefined);
+        set({
+          audio: row(i, {
+            state: 'done',
+            secs: Math.round((Date.now() - t) / 1000),
+            error: 'nothing heard',
+          }),
+        });
+        continue;
       }
       const m = userMessage(e);
       out.failed.push(`${r.stem}: ${m}`);
       await markFailed(r, m).catch(() => undefined);
       await journal(`  FAILED ${r.stem}: ${m}`, true).catch(() => undefined);
       set({
-        batch: {
-          rows: row(i, {
-            state: 'failed',
-            secs: Math.round((Date.now() - t) / 1000),
-            error: m,
-          }),
-        },
+        audio: row(i, {
+          state: 'failed',
+          secs: Math.round((Date.now() - t) / 1000),
+          error: m,
+        }),
       });
     }
   }
@@ -1813,31 +1863,48 @@ const audioSummary = (r: {
   failed: string[];
   usd: number;
   warns: string[];
+  silent: number;
 }): string =>
   `Audio: ${plural(r.done, 'recording')} transcribed${
-    r.usd > 0 ? ` (≈ ${r.usd < 0.01 ? '< 0.01' : r.usd.toFixed(2)} $)` : ''
-  }${
+    r.usd > 0
+      ? ` (≈ ${
+          r.usd * EUR_PER_USD < 0.01
+            ? '< 0.01'
+            : (r.usd * EUR_PER_USD).toFixed(2)
+        } €)`
+      : ''
+  }${r.silent > 0 ? `, ${r.silent} with nothing heard (not sent again)` : ''}${
     r.failed.length > 0
       ? `, ${r.failed.length} failed (tried again next time)`
       : ''
   }${r.warns.length > 0 ? `\n⚠ ${r.warns.join('\n⚠ ')}` : ''}`;
 
-// "Do all": the new recordings are prepared first (the parts of a meeting
-// joined, the .aac kept on the SD card): the only step that needs the mic,
-// which can be unplugged after it. Then every prepared one is transcribed.
-// "Ignore" in the recordings' list keeps one out. Returns the summary line.
-const audioBeforeNotes = async (
-  s: Settings,
-  t0: number,
-): Promise<{note: string; failed: string[]}> => {
+// Do all, first step (1.6): every new recording copied from the mic and
+// compressed (the parts of a meeting joined, the .aac kept on the SD card),
+// so the mic can be unplugged. "Ignore" in the recordings' list keeps one
+// out. Returns what could not be prepared.
+const prepareRecordings = async (s: Settings): Promise<string[]> => {
   stage('Looking for recordings…', {done: 0, total: 0});
   const found = await findRecordings(s).catch(() => null);
   const prepFailed: string[] = [];
   const groups = found?.groups ?? [];
+  const tm = Date.now();
+  const mic = (patch: Partial<BatchRow>): BatchRow[] => [
+    {
+      ...waitingRow(
+        `🎙 Copy ${plural(groups.length, 'recording')} from the mic`,
+      ),
+      ...patch,
+    },
+  ];
+  if (groups.length > 0) {
+    set({audio: mic({state: 'running'})});
+  }
   for (const [i, g] of groups.entries()) {
     if (stopAsked) {
       break;
     }
+    set({audio: mic({state: 'running', frac: i / groups.length})});
     try {
       await prepareGroup(s, g, step =>
         set({
@@ -1855,10 +1922,56 @@ const audioBeforeNotes = async (
     }
   }
   if (groups.length > 0) {
+    set({
+      step: 'Recordings copied: MIC unplug possible',
+      audio: mic({
+        state: stopAsked ? 'stopped' : 'done',
+        secs: Math.round((Date.now() - tm) / 1000),
+        error:
+          prepFailed.length > 0
+            ? `${prepFailed.length} failed`
+            : 'MIC unplug possible',
+      }),
+    });
     await journal(
       '  recordings prepared: the mic can be unplugged',
       true,
     ).catch(() => undefined);
+  }
+  return prepFailed;
+};
+
+// Do all, after the notes (1.6): the prepared recordings transcribed.
+const transcribeRecordings = async (
+  s: Settings,
+  t0: number,
+  prepFailed: string[],
+): Promise<{note: string; failed: string[]}> => {
+  // 1.6: a linked page that moved (in its note, or to another one) takes
+  // its recording's link along; the .md says the new place
+  // 1.7: and each transcript's copy goes next to its linked note (a link
+  // that moved, or made before 1.7)
+  if (!stopAsked) {
+    const moved = new Set(await followLinks(s).catch(() => [] as string[]));
+    let placed = 0;
+    const st = await readAudioState().catch(() => null);
+    for (const r of Object.values(st?.recs ?? {})) {
+      if (r.state !== 'done' || r.md === undefined) {
+        continue;
+      }
+      const at = st?.copies?.[r.stem] ?? audioExportCopy(s, r.md); // before 1.7
+      const want = audioExportCopy(s, r.md, st?.links?.[r.stem] ?? null);
+      if (moved.has(r.stem) || at !== want) {
+        const d = await readAudioData(r.stem).catch(() => null);
+        if (d !== null && (await writeAudioMd(s, d).catch(() => null))) {
+          placed++;
+        }
+      }
+    }
+    // the index lists the copies where they are now
+    if (placed > 0) {
+      await writeExportIndex(t0, [], [], []).catch(() => undefined);
+    }
   }
   // audio.json unreadable: the notes are still exported (1.3.5)
   const recs = stopAsked
@@ -1873,149 +1986,11 @@ const audioBeforeNotes = async (
       failed: prepFailed,
     };
   }
-  set({step: 'Recordings ready: you can unplug the mic · transcribing…'});
+  stage('Transcribing the recordings…', {done: 0, total: 0});
   const r = await transcribeAll(s, recs);
   await writeExportIndex(t0, [], [], []).catch(() => undefined);
-  set({batch: null});
   return {
     note: audioSummary({...r, failed: [...prepFailed, ...r.failed]}),
     failed: [...prepFailed, ...r.failed],
   };
-};
-
-// "Transcribe now" (Export → Recordings): the prepared recordings, then the
-// change package (the backups: with Do all).
-export const startAudioTranscribe = (): boolean => {
-  if (state.phase === 'running') {
-    return false;
-  }
-  stopAsked = false;
-  runJob(
-    async (s, _ctx, t0) => {
-      const list = await preparedRecs();
-      if (list.length === 0) {
-        set({
-          phase: 'done',
-          step: '',
-          message: 'No prepared recording to transcribe.',
-        });
-        return;
-      }
-      const r = await transcribeAll(s, list);
-      await writeExportIndex(t0, [], [], []).catch(() => undefined);
-      if (r.failed.length > 0) {
-        retryRun = () => startAudioTranscribe();
-      }
-      set({
-        phase: stopAsked
-          ? 'stopped'
-          : r.done === 0 && r.failed.length > 0
-          ? 'error'
-          : 'done',
-        step: '',
-        leftS: null,
-        message: `Done in ${fmtS(Date.now() - t0)} — ${audioSummary(r)}`,
-        failed: r.failed,
-      });
-    },
-    {note: 'Audio · transcribe', batch: {rows: []}},
-    () => 0,
-    PKG_ONLY,
-  ).catch(() => undefined);
-  return true;
-};
-
-// "Prepare" (Export → Recordings): compress (and keep on the SD card) the
-// recordings picked. Nothing is sent; no package, no backup.
-export const startAudioPrepare = (groups: readonly AudioGroup[]): boolean => {
-  if (state.phase === 'running' || groups.length === 0) {
-    return false;
-  }
-  stopAsked = false;
-  let rows: BatchRow[] = groups.map(g => ({
-    name: `🎙 ${groupStem(g)}${
-      g.files.length > 1 ? ` · ${g.files.length} parts` : ''
-    }`,
-    pages: 0,
-    state: 'waiting',
-    frac: 0,
-    secs: null,
-    error: '',
-  }));
-  const row = (i: number, patch: Partial<BatchRow>): BatchRow[] => {
-    rows = rows.map((r, k) => (k === i ? {...r, ...patch} : r));
-    return rows;
-  };
-  runJob(
-    async (s, _ctx, t0) => {
-      let ok = 0;
-      const failed: string[] = [];
-      for (const [i, g] of groups.entries()) {
-        if (stopAsked) {
-          break;
-        }
-        const t = Date.now();
-        set({
-          batch: {rows: row(i, {state: 'running'})},
-        });
-        try {
-          await prepareGroup(s, g, step =>
-            set({
-              step: `Recording ${i + 1}/${groups.length} · ${groupStem(
-                g,
-              )} · ${step}`,
-            }),
-          );
-          ok++;
-          set({
-            batch: {
-              rows: row(i, {
-                state: 'done',
-                frac: 1,
-                secs: Math.round((Date.now() - t) / 1000),
-              }),
-            },
-          });
-        } catch (e) {
-          const m = userMessage(e);
-          failed.push(`${groupStem(g)}: ${m}`);
-          await journal(
-            `  FAILED to prepare ${groupStem(g)}: ${m}`,
-            true,
-          ).catch(() => undefined);
-          set({
-            batch: {
-              rows: row(i, {
-                state: 'failed',
-                secs: Math.round((Date.now() - t) / 1000),
-                error: m,
-              }),
-            },
-          });
-        }
-      }
-      set({
-        phase: stopAsked
-          ? 'stopped'
-          : ok === 0 && failed.length > 0
-          ? 'error'
-          : 'done',
-        step: '',
-        leftS: null,
-        message: `Prepared in ${fmtS(Date.now() - t0)}: ${plural(
-          ok,
-          'recording',
-        )}${failed.length > 0 ? `, ${failed.length} failed` : ''}. ${
-          s.audioInExport
-            ? 'They are transcribed with the next "Do all", or now from Export → Recordings.'
-            : 'Transcribe them from Export → Recordings.'
-        }`,
-        failed,
-      });
-    },
-    {note: 'Audio · prepare', batch: {rows}},
-    () => 0,
-    NONE,
-  ).catch(() => undefined);
-  return true;
 };

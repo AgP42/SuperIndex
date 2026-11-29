@@ -201,3 +201,36 @@ describe('templates keep the body as it is (1.3.19)', () => {
     expect(out).not.toContain('---\n\n\n');
   });
 });
+
+describe('template lines with empty fields (1.8.3)', () => {
+  const {applyRules, DEFAULT_RULES} = require('./mdBuild');
+  it('drops a line whose fields are all empty', () => {
+    const md =
+      '---\ntitle: "R"\nrecorded: 2026-11-19 14:27\n---\n\n# R\n\n## 00:00\n\ntext\n';
+    const out = applyRules(
+      md,
+      DEFAULT_RULES,
+      '# {{title}}\n> Recorded {{recorded}}\n> Notes: {{note}}\n\n{{body}}\n',
+    );
+    expect(out).toContain('> Recorded 2026-11-19 14:27');
+    expect(out).not.toContain('Notes:');
+    expect(out).toContain('## 00:00');
+  });
+});
+
+describe('page images, Obsidian style (1.10)', () => {
+  const {applyRules, DEFAULT_RULES} = require('./mdBuild');
+  const old =
+    '# N\n\n## Page 1\n\n<!-- source-image: pages/N_p001.png -->\n\ntext\n';
+  it('brings an older file to the embed form', () => {
+    expect(applyRules(old, DEFAULT_RULES)).toContain(
+      '## Page 1\n\n<!-- source-image: -->\n![[pages/N_p001.png|400]]\n\ntext',
+    );
+  });
+  it('leaves both lines out when the images are off', () => {
+    const out = applyRules(old, {...DEFAULT_RULES, images: false});
+    expect(out).toContain('## Page 1\n\ntext');
+    expect(out).not.toContain('![[');
+    expect(out).not.toContain('source-image');
+  });
+});

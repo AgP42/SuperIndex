@@ -3,6 +3,7 @@
 // and file under Note and Document (private names.json, refreshed by each
 // export), and — only for Deep search — the tablet's own recognition stored
 // in the .note files. Nothing here calls Mistral or runs a recognition.
+import {pageKeyTime, stampOf} from '../core/util/pageDate';
 import {fnv} from '../core/util/hash';
 import {journal} from './journal';
 import {
@@ -23,7 +24,7 @@ import {
 } from './noteTranscripts';
 import {overlayModule} from './overlayModule';
 import {NOTE_ROOTS} from './settings';
-import {audioTextDir} from './audio';
+import {audioTextDir} from './audioMd';
 import {docTextDir} from './docs';
 import {
   isLocalText,
@@ -689,6 +690,13 @@ export const deepSearch = async (
     }
     const hits = entry.pages
       .filter(pg => !read.has(pg.key) && matchesTerms(q.terms, pg.folded))
+      // 1.11: d: the page's creation (its id)
+      .filter(pg =>
+        q.dates.every(r => {
+          const at = pageKeyTime(pg.key);
+          return at !== null && at >= r.from && at < r.to;
+        }),
+      )
       .sort((a, b) => a.p - b.p);
     if (hits.length === 0) {
       continue;
@@ -703,7 +711,13 @@ export const deepSearch = async (
         hits: kept.map(h => ({
           key: h.key,
           p: h.p,
-          snippet: snippet(q, h.text, h.folded),
+          snippet:
+            q.dates.length > 0 && pageKeyTime(h.key) !== null
+              ? [
+                  {s: `${stampOf(pageKeyTime(h.key) as number)} · `, hit: true},
+                  ...snippet(q, h.text, h.folded),
+                ]
+              : snippet(q, h.text, h.folded),
         })),
       });
     }

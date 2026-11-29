@@ -1830,6 +1830,54 @@ class SuperIndexOverlayModule(reactContext: ReactApplicationContext) :
   }
 
   /**
+   * 1.6: the end of an ADTS .aac, from `fromSeconds` on, into `dst` (a
+   * Voxtral answer that looped is heard again from there). Frame boundaries;
+   * a truncated last frame is dropped. Resolves {success, code, seconds}.
+   */
+  @ReactMethod
+  fun cutAdts(src: String, dst: String, fromSeconds: Double, promise: Promise) {
+    Thread {
+      val out = java.io.File(dst)
+      try {
+        val hdr = ByteArray(7)
+        val body = ByteArray(8192)
+        var at = 0.0
+        var kept = 0.0
+        out.parentFile?.mkdirs()
+        java.io.BufferedInputStream(java.io.FileInputStream(src), 1 shl 16).use { ins ->
+          java.io.BufferedOutputStream(java.io.FileOutputStream(out), 1 shl 16).use { os ->
+            while (readFully(ins, hdr) == 7) {
+              if ((hdr[0].toInt() and 0xFF) != 0xFF || (hdr[1].toInt() and 0xF0) != 0xF0) {
+                throw IllegalArgumentException("not an ADTS stream")
+              }
+              val sfi = (hdr[2].toInt() shr 2) and 0x0F
+              val len = ((hdr[3].toInt() and 3) shl 11) or ((hdr[4].toInt() and 0xFF) shl 3) or
+                  ((hdr[5].toInt() and 0xFF) shr 5)
+              if (len < 7 || sfi >= adtsRates.size) throw IllegalArgumentException("broken ADTS frame")
+              val rest = len - 7
+              if (rest > body.size) throw IllegalArgumentException("ADTS frame too large")
+              if (readFully(ins, body, rest) < rest) break
+              val d = 1024.0 / adtsRates[sfi]
+              if (at >= fromSeconds) {
+                os.write(hdr)
+                os.write(body, 0, rest)
+                kept += d
+              }
+              at += d
+            }
+          }
+        }
+        val m = buildResult(success = true, code = "OK", message = "cut")
+        m.putDouble("seconds", kept)
+        promise.resolve(m)
+      } catch (e: Throwable) {
+        try { out.delete() } catch (_: Throwable) {}
+        promise.resolve(buildResult(success = false, code = "CUT_FAILED", message = "${e.javaClass.simpleName}: ${e.message}"))
+      }
+    }.start()
+  }
+
+  /**
    * Splits an ADTS .aac at frame boundaries into parts of at most
    * `maxSeconds` (Voxtral reads ~55 min at most): `<prefix>_part1.aac`…
    * One part only: nothing is written, the file itself is the part.
