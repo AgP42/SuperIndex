@@ -15,6 +15,7 @@ import {
   type AudioData,
 } from './audioMd';
 import {fullPath, keepFull, readTemplate} from './mdRules';
+import {noteGone} from './goneNotes';
 import {applyRules, type MdKind} from '../core/export/mdBuild';
 import {upgradeData} from '../core/audio/audioData';
 import {marksLine, sameTranscript, withMarks} from '../core/mistral/transcribe';
@@ -40,6 +41,10 @@ const targets = async (s: Settings, only?: MdKind): Promise<Target[]> => {
   for (const [note, r] of only === undefined || only === 'notes'
     ? Object.entries(await readExportLog())
     : []) {
+    // 1.11.2: a note no longer on the tablet: its old .md is not written again
+    if ((await noteGone(note)) === true) {
+      continue;
+    }
     for (const t of r.texts ?? []) {
       // only the export folder of now (not an old root)
       if (t.endsWith('.md') && t.startsWith(`${s.folder}/`)) {

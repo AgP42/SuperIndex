@@ -96,14 +96,43 @@ const save = async (): Promise<boolean> => {
 export const flushExportLog = (): Promise<boolean> =>
   queue(async () => (dirty ? save() : true));
 
+// 1.11.2: true: the tablet says it is not there; false: it is; null: no
+// answer.
+export const noteGone = async (path: string): Promise<boolean | null> => {
+  const r = await overlayModule()
+    ?.fileExists?.(path)
+    .catch(() => null);
+  return r?.success === true ? r.exists !== true : null;
+};
+
+// 1.11.2: the notes that are no longer on the tablet (moved, renamed,
+// deleted) are forgotten, saved at once.
+export const forgetExports = (paths: readonly string[]): Promise<boolean> =>
+  queue(async () => {
+    const cur = await readExportLog();
+    const left = Object.fromEntries(
+      Object.entries(cur).filter(([path]) => !paths.includes(path)),
+    );
+    if (Object.keys(left).length === Object.keys(cur).length) {
+      return true;
+    }
+    cache = left;
+    dirty = true;
+    return save();
+  });
+
 // v0.9.0 backup import: adds the notes this log does not know yet (what is
 // recorded here is newer, so it wins). The number of notes added.
 export const mergeExportLog = (incoming: unknown): Promise<number> =>
   queue(async () => {
     const cur = await readExportLog();
-    const add = Object.entries(sanitizeLog(incoming)).filter(
-      ([path]) => cur[path] === undefined,
-    );
+    const add: Array<[string, ExportLog[string]]> = [];
+    for (const [path, r] of Object.entries(sanitizeLog(incoming))) {
+      // 1.11.2: never a note no longer on the tablet (its export is gone)
+      if (cur[path] === undefined && (await noteGone(path)) !== true) {
+        add.push([path, r]);
+      }
+    }
     if (add.length === 0) {
       return 0;
     }

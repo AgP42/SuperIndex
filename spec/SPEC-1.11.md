@@ -28,3 +28,11 @@ Elle apparaît au prochain export de chaque note (comme les étoiles et les mots
 - Une note dont le nombre de pages a changé depuis son `.md` (pages ajoutées ou supprimées) est laissée telle quelle par Rebuild : ses marques iraient sur les mauvaises pages. Son prochain export les met juste.
 - Une page blanche avec sa ligne de date reste reconnue comme blanche (« blank pages dropped » la retire toujours) ; le défaut existait à l'export depuis la 1.10.
 - Rebuild lit chaque `.note` : quelques minutes pour quelques centaines de notes ; la progression le dit, et Stop agit entre deux notes.
+
+## 1.11.2
+
+- Une note déplacée, renommée ou supprimée sur la tablette laissait son export derrière elle : son dossier dans EXPORT_FULL (`.md`, `pages/`, PDF), son entrée dans la mémoire des exports, sa ligne dans l'index. Rebuild réécrivait même son ancien `.md` (cas réel : `Project_A` de 155 pages dans `Projects`, alors que la note est dans `Archive/` avec 133 pages et que la suite est dans `Project_B`).
+- « Export all » retire maintenant, avant les notes, l'export de chaque note que la tablette dit absente. Ça couvre ses fichiers, la copie complète gardée par le plugin, les dossiers devenus vides et son entrée en mémoire. La suppression va dans le paquet pour le PC (APPLY_CHANGES.bat la fait), et l'index est réécrit. Le rapport l'indique : « No longer on the tablet: … — export removed ».
+- Seulement sur preuve : la tablette répond que la note n'existe pas, et son dossier racine (Note, Document) est vu. Si plus de 5 notes et plus d'un quart des notes exportées semblent absentes d'un coup, rien n'est retiré (un stockage pas prêt), et le journal le dit. Rien n'est supprimé hors du dossier d'export. Les sauvegardes SD et kDrive mettent ces fichiers dans leur corbeille `_Deleted`, comme d'habitude.
+- Rebuild saute une note absente de la tablette.
+- Relecture : la suppression est inscrite dans le paquet pour le PC avant que la note soit oubliée (un paquet pas écrit : tout est refait au prochain Export all, les suppressions déjà faites ne coûtent rien). Une note dont un fichier n'a pas pu être supprimé est gardée et retentée. L'import d'une sauvegarde ne ramène jamais une note absente de la tablette.

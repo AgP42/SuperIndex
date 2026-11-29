@@ -12,6 +12,7 @@ import {
   writeChangePackage,
 } from './changePackage';
 import {PluginFileAPI, PluginNoteAPI} from 'sn-plugin-lib';
+import {forgetGoneNotes, type GoneNotes} from './goneNotes';
 import {overlayModule} from './overlayModule';
 import {
   listDirNative,
@@ -1094,6 +1095,10 @@ const exportOne = async (
 };
 
 // Run a job: the shared setup and teardown around `work`.
+// 1.11.2: the files of the notes gone from the tablet, for the index of
+// this run (the batch takes them; otherwise runJob writes it)
+let goneForIndex: string[] = [];
+
 const runJob = async (
   work: (s: Settings, ctx: Ctx, t0: number) => Promise<void>,
   first: Partial<JobState>,
@@ -1195,7 +1200,29 @@ const runJob = async (
       eta = makeEta();
       set({leftS: null, since: Date.now(), done: 0, total});
     }
+    // 1.11.2: the notes no longer on the tablet (moved, renamed, deleted):
+    // their export goes, here and on the PC (the change package)
+    let gone: GoneNotes = {names: [], files: []};
+    if (audioRun) {
+      gone = await forgetGoneNotes(s).catch(e => {
+        warn(TAG, `gone notes: ${(e as Error).message}`);
+        return {names: [], files: []};
+      });
+      // (already in the change package: forgetGoneNotes put them there)
+      goneForIndex = gone.files;
+    }
     await work(s, ctx, t0);
+    if (goneForIndex.length > 0) {
+      // the work wrote no index: the gone notes leave it now
+      await writeExportIndex(t0, goneForIndex).catch(() => undefined);
+    }
+    goneForIndex = [];
+    if (gone.names.length > 0) {
+      report(
+        true,
+        `No longer on the tablet: ${gone.names.join(', ')} — export removed`,
+      );
+    }
     // the work's own line (the notes)
     {
       const head = state.message.split('\n')[0].replace(/^.*? — /, '');
@@ -1347,6 +1374,7 @@ const runJob = async (
     });
     report(false, `Export failed: ${userMessage(e)}`);
   } finally {
+    goneForIndex = []; // never into a later run
     setPackageRun(false);
     await flushExportLog().catch(() => false);
     markJobEnd(); // what the window shows of notes and documents is redone
@@ -1430,7 +1458,10 @@ export const startBatch = (notes: readonly BatchNote[]): boolean => {
     async (s, ctx, t0) => {
       const files: string[] = [];
       const failed: string[] = [];
-      const superseded: string[] = [];
+      // 1.11.2: the gone notes' files, in this export's index
+      const superseded: string[] = [...goneForIndex];
+      let anyGone = goneForIndex.length > 0;
+      goneForIndex = [];
       const renamedAll: Array<{from: string; to: string}> = [];
       const transcriptsAll: string[] = [];
       const mistralAll = {sent: 0, failed: 0, eur: 0, used: false};
@@ -1620,7 +1651,8 @@ export const startBatch = (notes: readonly BatchNote[]): boolean => {
       }`;
       logAlways(`${TAG} batch: ${msg}`);
       noteChanges(superseded, renamedAll);
-      if (anyPdf) {
+      if (anyPdf || anyGone) {
+        anyGone = false;
         await writeExportIndex(
           t0,
           superseded,
