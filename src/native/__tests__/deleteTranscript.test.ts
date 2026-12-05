@@ -93,3 +93,54 @@ describe('deleteTranscript (1.6)', () => {
     expect(dev.read(copy)).toBeUndefined();
   });
 });
+
+describe('forgetRecording (1.12.4)', () => {
+  it('a transcribed one: transcript and audio gone, never brought back', async () => {
+    const {dev, s, audio, store, md, aac, rec, copy} = await setup();
+    await store.updateAudioState((a: {checks: Record<string, string>}) => {
+      a.checks[rec.stem] = 'several';
+    });
+    await audio.forgetRecording(s, rec.stem);
+    expect(dev.read(md)).toBeUndefined();
+    expect(dev.read(copy)).toBeUndefined();
+    expect(dev.read(aac)).toBeUndefined();
+    const st = await store.readAudioState();
+    expect(st.recs[rec.id]).toMatchObject({state: 'done', deleted: true});
+    expect(st.checks).toEqual({});
+    expect((await audio.findRecordings(s)).done).toEqual([]);
+  });
+
+  it('one not transcribed yet: its .aac goes, Do all never sends it', async () => {
+    const {dev, s, audio, store, md, aac, rec} = await setup();
+    dev.write(
+      `${PRIV}/audio.json`,
+      JSON.stringify({
+        ignored: {},
+        recs: {[rec.id]: {...rec, state: 'prepared', md: undefined}},
+        checks: {[rec.stem]: 'none'},
+      }),
+    );
+    dev.write(`${PRIV}/audioparts/${rec.stem}.json`, '{}');
+    await audio.forgetRecording(s, rec.stem);
+    expect(dev.read(aac)).toBeUndefined();
+    expect(dev.read(`${PRIV}/audioparts/${rec.stem}.json`)).toBeUndefined();
+    expect(dev.read(md)).toBe('# t'); // not its own: untouched
+    expect((await audio.preparedRecs()).length).toBe(0);
+    expect((await store.readAudioState()).checks).toEqual({});
+  });
+});
+
+describe('audio state (1.12.4)', () => {
+  it('keeps "No note" and the one-time pass through later writes', async () => {
+    const {store, rec} = await setup();
+    const {setAudioLink} = require('../noteLinks');
+    await setAudioLink(rec.stem, null);
+    await store.updateAudioState((a: {relinked?: boolean}) => {
+      a.relinked = true;
+    });
+    await store.updateAudioState(() => undefined);
+    const st = await store.readAudioState();
+    expect(st.unlinked).toEqual({[rec.stem]: true});
+    expect(st.relinked).toBe(true);
+  });
+});

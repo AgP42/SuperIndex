@@ -885,3 +885,58 @@ export const deleteTranscript = async (
 
 export const preparedRecs = async (): Promise<AudioRec[]> =>
   Object.values((await readAudioState()).recs).filter(r => r.state !== 'done');
+
+// 1.12.4: a recording "to check" dropped from the recordings list: its
+// transcript everywhere (as deleteTranscript 'forever'), and its audio made
+// by the plugin (the .aac on the SD card, the one sent to Voxtral, the parts
+// already heard). Never an original. It stays known (deleted), so neither
+// the mic nor Do all bring it back.
+export const forgetRecording = async (
+  s: Settings,
+  stem: string,
+): Promise<void> => {
+  const st = await readAudioState();
+  const rec = Object.values(st.recs).find(r => r.stem === stem);
+  if (rec === undefined) {
+    throw new Error('this recording is not known');
+  }
+  if (rec.md !== undefined) {
+    // its .md, .txt, export copy, data, link; the change package
+    await deleteTranscript(s, stem, 'forever', true);
+  }
+  const priv = (await pluginDir()) ?? USER_DIR;
+  const ours = (p: string | null): p is string =>
+    p !== null &&
+    (p.includes(`/${SD_AUDIO}/`) || p.startsWith(`${priv}/audio/`)) &&
+    !rec.sources.some(f => f.path === p);
+  // the state first: should a file stay, nothing points to it any more
+  await updateAudioState(a => {
+    const cur = a.recs[rec.id] ?? rec;
+    a.recs[rec.id] = {
+      ...cur,
+      state: 'done',
+      md: undefined,
+      deleted: true,
+      kept: null,
+      error: undefined,
+    };
+    delete a.links?.[stem];
+    delete a.checks?.[stem];
+    delete a.copies?.[stem];
+    delete a.unlinked?.[stem];
+  });
+  for (const p of new Set([
+    rec.kept,
+    rec.upload,
+    `${priv}/audioparts/${stem}.json`,
+  ])) {
+    if (p !== null && (p.includes('/audioparts/') || ours(p))) {
+      await mod()
+        ?.deleteFile?.(p)
+        .catch(() => null);
+    }
+  }
+  await journal(`=== Audio · ${stem}: recording deleted for good`, true).catch(
+    () => undefined,
+  );
+};

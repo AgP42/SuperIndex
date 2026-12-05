@@ -284,6 +284,9 @@ const restoreMemory = async (dir: string, priv: string): Promise<number> => {
         f === 'docs.json'
           ? {...b, ...l}
           : {
+              // 1.12.4: the links and the user's choices ("No note") too
+              ...b,
+              ...l,
               ignored: {
                 ...((b.ignored as object) ?? {}),
                 ...((l.ignored as object) ?? {}),

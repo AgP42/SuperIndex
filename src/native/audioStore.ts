@@ -77,7 +77,9 @@ export const readAudioState = async (): Promise<AudioState> => {
     ? null
     : await readStateJson(f, stateBackup('audio.json'))) ??
     {}) as Partial<AudioState>;
+  // 1.12.4: every field kept (unlinked and relinked were lost at each write)
   return {
+    ...o,
     ignored: o.ignored ?? {},
     recs: o.recs ?? {},
     links: o.links ?? {},

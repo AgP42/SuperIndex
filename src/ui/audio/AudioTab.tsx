@@ -13,6 +13,7 @@ import {
   deleteTranscript,
   findRecordings,
   forgetIgnored,
+  forgetRecording,
   ignoreGroup,
   recStart,
   unprepare,
@@ -80,6 +81,8 @@ export function AudioTab(props: {
   const [reading, setReading] = useState<{stem: string; md: string} | null>(
     null,
   );
+  // the recording whose "Delete…" asks to confirm
+  const [dropping, setDropping] = useState<string | null>(null);
   const busy = useRef(false); // one paid topics call at a time
   const live = useRef(true);
   useEffect(
@@ -163,8 +166,25 @@ export function AudioTab(props: {
         busy.current = false;
       });
   };
+  const drop = (r: AudioRec): void => {
+    if (busy.current) {
+      setMsg('Wait: Mistral is still answering for another recording.');
+      return;
+    }
+    busy.current = true;
+    setDropping(null);
+    setCand(null);
+    forgetRecording(s, r.stem)
+      .then(() => setMsg(`${title(r.stem)}: deleted for good.`))
+      .then(look)
+      .catch(oops)
+      .finally(() => {
+        busy.current = false;
+      });
+  };
   const choose = (r: AudioRec): void => {
     setCand(null);
+    setDropping(null);
     findNoteCandidates(s, recStart(r), r.seconds)
       .then(list => live.current && setCand({stem: r.stem, list}))
       .catch(oops);
@@ -313,7 +333,10 @@ export function AudioTab(props: {
                   }
                 />
               ) : (
-                <Btn label="Choose a note…" onPress={() => choose(r)} />
+                <>
+                  <Btn label="Choose a note…" onPress={() => choose(r)} />
+                  <Btn label="No note" onPress={() => pick(r, null)} />
+                </>
               )}
               {r.md !== undefined && (
                 <Btn
@@ -321,7 +344,25 @@ export function AudioTab(props: {
                   onPress={() => setReading({stem: r.stem, md: r.md as string})}
                 />
               )}
+              <Btn
+                label="Delete…"
+                onPress={() => {
+                  setCand(null);
+                  setDropping(r.stem);
+                }}
+              />
             </View>
+            {dropping === r.stem && (
+              <View style={{gap: 4, paddingTop: 4}}>
+                {small(
+                  'Delete this recording for good? Its transcript (.txt, export .md, search) and the audio the plugin made (.aac on the SD card) go; the original files on the mic are not touched (if they were deleted after the transcription, this .aac is the last copy of the audio), and it is never brought back.',
+                )}
+                <View style={{flexDirection: 'row', gap: 6}}>
+                  <Btn label="Delete for good" onPress={() => drop(r)} />
+                  <Btn label="Cancel" onPress={() => setDropping(null)} />
+                </View>
+              </View>
+            )}
             {candBlock(r)}
           </>,
         ),

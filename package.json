@@ -1,6 +1,6 @@
 {
   "name": "SuperIndex",
-  "version": "1.12.3",
+  "version": "1.12.4",
   "description": "Exports handwritten notes, PDFs/EPUBs and recordings to Markdown with Mistral, searches and reads them, and backs up the tablet (SD card, kDrive).",
   "private": true,
   "scripts": {

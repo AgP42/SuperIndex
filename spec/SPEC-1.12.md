@@ -130,3 +130,18 @@ Une fois, au prochain Export all, les enregistrements faits avant la liaison aut
 - Stop est respecté pendant la conversion des transcripts en `.txt`.
 - Le `.txt` garde un texte parlé comme « x < 5 et y > 3 » ; seules les balises HTML sont retirées.
 
+
+## 1.12.4
+
+### Les enregistrements « to check » qui revenaient
+
+Bug de la 1.12.3 : la lecture de l'état audio (`audio.json`) perdait les marques `unlinked` (« No note » choisi à la main) et `relinked` (la passe unique est faite). Donc à chaque Export all, la passe « une seule fois » recommençait, et les enregistrements sans note retournaient dans « To check ». Corrigé : tous les champs sont gardés.
+
+### Deux boutons de plus dans « To check »
+
+- **No note** : directement sur la ligne (avant, caché derrière « Choose a note… »). L'enregistrement reste orphelin, n'est plus jamais lié tout seul et sort de « To check ».
+- **Delete…** (avec confirmation, « Delete for good ») : pour un enregistrement transcrit ou non. Part : le transcript partout (`.txt` de la tablette, `.md` de l'export et sa suppression au PC par le paquet de changements, recherche, données), l'audio fait par le plugin (`.aac` sur la carte SD, fichier envoyé à Voxtral, parties déjà entendues). Les fichiers d’origine du micro ne sont jamais touchés (s’ils ont été supprimés après la transcription, le `.aac` était la dernière copie : le message le dit). L'enregistrement reste connu comme supprimé : ni le micro ni Do all ne le ramènent (`forgetRecording` dans `src/native/audio.ts`).
+
+### Restauration après réinstallation
+
+La fusion de `audio.json` depuis la sauvegarde garde maintenant aussi les liens et les choix « No note » (avant : seulement `ignored` et `recs`).
