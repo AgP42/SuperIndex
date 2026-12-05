@@ -2550,8 +2550,9 @@ function AudioHeadingsSection(props: {
   return (
     <Section title="Headings">
       <Text style={hint}>
-        One .md per recording in Note/Audio/ (a copy in the export). Its
-        headings make the reader's ☰ contents and where Search opens a passage.
+        One transcript per recording: a .txt in Note/Audio/ (the tablet opens
+        it), a .md in the export. Its headings make the reader's ☰ contents and
+        where Search opens a passage.
       </Text>
       <Choice
         options={[
@@ -2712,6 +2713,24 @@ function BuildRules(props: {
           />
         ))}
       </Section>
+      {kind === 'notes' && (
+        <Section title="Markdown for">
+          <Text style={hint}>
+            How the page images and the links are written. Standard: any
+            Markdown reader (VS Code's preview, Ctrl+Shift+V). Obsidian: its own
+            embeds and links. Rebuild every .md to change the files already
+            written.
+          </Text>
+          <Choice
+            options={[
+              ['standard', 'Any reader (standard)'],
+              ['obsidian', 'Obsidian'],
+            ]}
+            value={s.mdStyle}
+            onChange={v => props.set({mdStyle: v})}
+          />
+        </Section>
+      )}
       <Section title="Line breaks inside a paragraph">
         <Text style={hint}>{LINES_TEXT[kind]}</Text>
         <Choice

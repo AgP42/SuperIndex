@@ -4,7 +4,13 @@
 import {pageHeading} from '../core/notefile/pageInfo';
 import {readTextFileUtf8, writeTextAtomic} from './fs';
 import type {Settings} from './settings';
-import {readAudioData, saveAudioData, stemOf, writeAudioMd} from './audioMd';
+import {
+  readAudioData,
+  readAudioMarkdown,
+  saveAudioData,
+  stemOf,
+  writeAudioMd,
+} from './audioMd';
 import {transcriptFile} from './reader';
 import {fullPath} from './mdRules';
 import {readTranscriptCache, writeTranscriptCache} from './mistralNative';
@@ -163,7 +169,7 @@ export const editAudioSection = async (
   nth: number,
   body: string,
 ): Promise<string> => {
-  const cur = await readTextFileUtf8(mdPath);
+  const cur = await readAudioMarkdown(s, mdPath); // 1.12.3: the export's .md
   const next = cur === null ? null : replaceSection(cur, title, nth, body);
   if (next === null) {
     throw new Error('this section is not in the transcript any more');
@@ -177,7 +183,7 @@ export const renameAudioSpeakers = async (
   names: Readonly<Record<string, string>>,
 ): Promise<string> => {
   await renameSpeakers(s, stemOf(mdPath), names);
-  return (await readTextFileUtf8(mdPath)) ?? '';
+  return (await readAudioMarkdown(s, mdPath)) ?? '';
 };
 
 // A note's transcript: only a page ("## Page N") is corrected.

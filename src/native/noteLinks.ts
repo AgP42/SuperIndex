@@ -8,6 +8,9 @@
 // near it, and follows the page by its PAGEID when it moves to another note.
 import {listDirNative, readTextFileUtf8} from './fs';
 import {readLocalText} from './localText';
+import {readTranscriptCache} from './mistralNative';
+import {readExportLog} from './exportLog';
+import type {ExportLog} from '../core/export/batch';
 import {NOTE_ROOTS, type Settings} from './settings';
 import {isExcluded} from '../core/export/exclude';
 import {transcriptFile} from './reader';
@@ -96,6 +99,7 @@ const readNotePagesNow = async (
     await walkNotes(r, 0, paths);
   }
   const notes: NotePages[] = [];
+  const exported = await readExportLog().catch(() => ({} as ExportLog));
   for (const p of paths) {
     if (isExcluded(p, s.excluded)) {
       continue; // never read a private note, not even its stored text listing
@@ -106,6 +110,41 @@ const readNotePagesNow = async (
       text: x.text,
       id: k.slice(0, k.lastIndexOf('@')) || undefined,
     }));
+    // 1.12.2: Mistral's reading of each page too (it reads the stamps well,
+    // and the tablet's text of a page changed since can be its older one)
+    // Only the pages the note has now (the tablet's list, pruned to them):
+    // the cache keeps pages deleted or moved to another note
+    // (and the pages of its last export, in order: a page Mistral read but
+    // the tablet never did)
+    const live = new Map<string, number>(); // PAGEID → its page now
+    (exported[p]?.png?.pages ?? []).forEach((x, i) => {
+      const id = x.key.slice(0, x.key.lastIndexOf('@'));
+      if (id !== '') {
+        live.set(id, i);
+      }
+    });
+    for (const [k, x] of Object.entries(lt.pages)) {
+      const id = k.slice(0, k.lastIndexOf('@'));
+      if (id !== '') {
+        live.set(id, x.p);
+      }
+    }
+    const mc =
+      live.size > 0 ? await readTranscriptCache(p).catch(() => null) : null;
+    const latest = new Map<string, {at: number; md: string}>();
+    for (const [k, v] of Object.entries(mc?.pages ?? {})) {
+      const key = k.slice(0, k.lastIndexOf('|'));
+      const id = key.slice(0, key.lastIndexOf('@'));
+      const cur = latest.get(id);
+      if (live.has(id) && (cur === undefined || v.at > cur.at)) {
+        latest.set(id, {at: v.at, md: v.md});
+      }
+    }
+    latest.forEach((v, id) => {
+      if (v.md.trim() !== '') {
+        pages.push({p: live.get(id) as number, text: v.md, id});
+      }
+    });
     if (pages.length === 0) {
       const md = await readTextFileUtf8(transcriptFile(s, p)).catch(() => null);
       if (md !== null) {
@@ -130,14 +169,22 @@ const readNotePagesNow = async (
 export const findNoteCandidates = async (
   s: Settings,
   audioStartMs: number | null,
+  seconds: number | null = null,
 ): Promise<NoteCandidate[]> => {
   const t0 = Date.now();
   const {walked, notes} = await readNotePages(s);
-  const c = matchCandidates(audioStartMs, notes, WINDOW_MIN);
+  const c = matchCandidates(
+    audioStartMs,
+    notes,
+    WINDOW_MIN,
+    (seconds ?? 0) * 1000,
+  );
   await journal(
     `  link note: ${walked} note(s) walked, ${notes.length} with text, ${
       c.length
-    } candidate(s) within ${WINDOW_MIN} min, in ${Date.now() - t0} ms`,
+    } candidate(s) within ${WINDOW_MIN} min or during it, in ${
+      Date.now() - t0
+    } ms`,
     true,
   ).catch(() => undefined);
   return c;
@@ -172,11 +219,15 @@ export const setAudioLink = async (
   await updateAudioState(st => {
     const links = {...(st.links ?? {})};
     const checks = {...(st.checks ?? {})};
+    const unlinked = {...(st.unlinked ?? {})};
     if (link === null) {
       delete links[stem];
+      unlinked[stem] = true; // the user's choice: not linked by itself again
     } else {
       links[stem] = link;
+      delete unlinked[stem];
     }
+    st.unlinked = unlinked;
     // chosen by the user: nothing left to check about the note
     if (checks[stem] !== 'loop') {
       delete checks[stem];
@@ -190,6 +241,11 @@ export const setAudioCheck = async (
   stem: string,
   check: AudioCheck | null,
 ): Promise<void> => {
+  // the same again (a retry at every Export all): nothing written
+  const cur = (await readAudioState().catch(() => null))?.checks?.[stem];
+  if ((cur ?? null) === check) {
+    return;
+  }
   await updateAudioState(st => {
     const checks = {...(st.checks ?? {})};
     if (check === null) {
@@ -213,12 +269,16 @@ export const linkByItself = async (
   s: Settings,
   stem: string,
   startMs: number | null,
+  seconds: number | null = null,
 ): Promise<AudioLink | null> => {
   const had = await audioLink(stem);
   if (had !== null) {
     return had;
   }
-  const c = await findNoteCandidates(s, startMs);
+  if ((await readAudioState().catch(() => null))?.unlinked?.[stem]) {
+    return null; // unlinked by the user
+  }
+  const c = await findNoteCandidates(s, startMs, seconds);
   if (c.length !== 1) {
     await setAudioCheck(stem, c.length === 0 ? 'none' : 'several');
     return null;

@@ -1,8 +1,11 @@
 // Pure (1.12): what the tablet knows of each page, put into a note's .md:
 // its title in the heading ("## Page 7 - To Do"), its marks line (dates,
-// star, keywords), its links (Obsidian), and a block id ("^p7") that a link
-// to the page points at. Applied to a new .md and to one written before
-// (Rebuild): the result is the same.
+// star, keywords), its links, and a mark that a link to the page points at.
+// Applied to a new .md and to one written before (Rebuild): the result is
+// the same. 1.12.3: in standard Markdown (any reader: VS Code…) or in
+// Obsidian's own form; a file is brought to the chosen one.
+
+export type MdStyle = 'standard' | 'obsidian';
 
 export type NoteLink = {
   p: number; // 0-based page of the link
@@ -37,9 +40,54 @@ export const PAGE_HEAD_RE = /^## Page (\d+)(?: - (.*?))?\s*$/;
 // the marks and links lines (written from the .note, never by hand)
 export const MARKS_RE =
   /^> (Page created |⭐ Starred page|Keywords: |Last modified |Links: )/;
-export const BLOCK_ID_RE = /^\^p\d+$/;
+export const BLOCK_ID_RE = /^\^p\d+$/; // Obsidian
+export const ANCHOR_RE = /^<a id="p\d+"><\/a>$/; // standard
 const IMAGE_COMMENT_RE = /^<!-- source-image:.*-->$/;
-const EMBED_RE = /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))( \^p\d+)?$/;
+// a page's image, in any of the forms written since 1.10
+export const IMAGE_LINE_RE =
+  /^(!\[\[[^\]]+\]\]|!\[[^\]]*\]\(<[^>]+>\)|<img src="[^"]+"[^>]*>)( \^p\d+)?$/;
+
+// The image's path in such a line (or in the 1.9 comment), else null.
+export const imagePathOf = (line: string): string | null => {
+  let m = /^!\[\[([^\]|]+)(\|[^\]]*)?\]\]( \^p\d+)?$/.exec(line);
+  if (m !== null) {
+    return m[1];
+  }
+  m = /^!\[[^\]]*\]\(<([^>]+)>\)( \^p\d+)?$/.exec(line);
+  if (m !== null) {
+    return m[1];
+  }
+  m = /^<img src="([^"]+)"[^>]*>$/.exec(line);
+  if (m !== null) {
+    return decodePath(m[1]);
+  }
+  m = /^<!-- source-image: (.+?) -->$/.exec(line);
+  return m !== null ? m[1] : null;
+};
+
+// A path in a URL: each part encoded ("C# notes" → "C%23%20notes").
+export const encodePath = (p: string): string =>
+  p.split('/').map(encodeURIComponent).join('/');
+const decodePath = (p: string): string =>
+  p
+    .split('/')
+    .map(x => {
+      try {
+        return decodeURIComponent(x);
+      } catch {
+        return x;
+      }
+    })
+    .join('/');
+
+// A page's image line, and the mark a link points at, in the style.
+export const imageLine = (path: string, n: number, style: MdStyle): string =>
+  style === 'standard'
+    ? `<img src="${encodePath(path)}" width="400" alt="Page ${n}">`
+    : /[#|[\]^]/.test(path)
+    ? `![](<${path}>) ^p${n}`
+    : `![[${path}|400]] ^p${n}`;
+export const anchorLine = (n: number): string => `<a id="p${n}"></a>`;
 
 const day = (stamp: string): string => stamp.slice(0, 10);
 
@@ -75,10 +123,13 @@ const label = (s: string): string =>
 export type LinkTarget =
   | {kind: 'web'; url: string; text: string}
   | {kind: 'self'; page: number} // a page of the same note (1-based)
-  | {kind: 'note'; file: string; name: string; page?: number} // file: the .md, no extension
+  // file: the .md as Obsidian finds it (no extension); rel: its path from
+  // the linking .md's folder (standard)
+  | {kind: 'note'; file: string; rel: string; name: string; page?: number}
   | {kind: 'plain'; name: string; why: 'private' | 'not found'};
 
-export const linkMd = (t: LinkTarget): string => {
+export const linkMd = (t: LinkTarget, style: MdStyle = 'standard'): string => {
+  const std = style === 'standard';
   switch (t.kind) {
     case 'web': {
       const url = t.url.trim();
@@ -86,8 +137,20 @@ export const linkMd = (t: LinkTarget): string => {
       return /\s/.test(url) ? text : `[${text.replace(/[[\]]/g, '')}](${url})`;
     }
     case 'self':
-      return `[[#^p${t.page}|page ${t.page}]]`;
+      return std
+        ? `[page ${t.page}](#p${t.page})`
+        : `[[#^p${t.page}|page ${t.page}]]`;
     case 'note':
+      if (std) {
+        const to = `${encodePath(t.rel)}${
+          t.page !== undefined ? `#p${t.page}` : ''
+        }`;
+        const text =
+          t.page !== undefined
+            ? `${label(t.name)}, page ${t.page}`
+            : label(t.name);
+        return `[${text}](<${to.replace(/[<>\n]/g, '')}>)`;
+      }
       return t.page !== undefined
         ? `[[${t.file}#^p${t.page}|${label(t.name)}, page ${t.page}]]`
         : `[[${t.file}|${label(t.name)}]]`;
@@ -130,6 +193,7 @@ const takeHeading = (rest: string[]): {title?: string; rest: string[]} => {
 export const withPageInfo = (
   md: string,
   info: (page0: number) => PageInfo | null,
+  style: MdStyle = 'standard',
 ): string => {
   const lines = md.split('\n');
   const out: string[] = [];
@@ -171,19 +235,27 @@ export const withPageInfo = (
       }
     };
     skipBlank();
+    if (k < body.length && ANCHOR_RE.test(body[k])) {
+      k++;
+      skipBlank();
+    }
+    let imgPath: string | null = null;
     if (k < body.length && IMAGE_COMMENT_RE.test(body[k])) {
-      image.push(body[k]);
+      imgPath = imagePathOf(body[k]); // 1.9: the path in the comment
+      image.push('<!-- source-image: -->');
       k++;
     }
-    if (k < body.length && EMBED_RE.test(body[k])) {
-      image.push(body[k].replace(/ \^p\d+$/, ''));
+    if (k < body.length && IMAGE_LINE_RE.test(body[k])) {
+      imgPath = imagePathOf(body[k]);
       k++;
     }
     for (;;) {
       skipBlank();
       if (
         k < body.length &&
-        (MARKS_RE.test(body[k]) || BLOCK_ID_RE.test(body[k]))
+        (MARKS_RE.test(body[k]) ||
+          BLOCK_ID_RE.test(body[k]) ||
+          ANCHOR_RE.test(body[k]))
       ) {
         k++;
         continue;
@@ -212,9 +284,14 @@ export const withPageInfo = (
     }
     out.push(title !== undefined ? `## Page ${n} - ${title}` : `## Page ${n}`);
     out.push('');
-    const embed = image.findIndex(l => EMBED_RE.test(l));
-    if (embed >= 0) {
-      image[embed] = `${image[embed]} ^p${n}`;
+    if (style === 'standard') {
+      out.push(anchorLine(n), ''); // what a link to the page points at
+    }
+    if (imgPath !== null) {
+      if (image.length === 0) {
+        image.push('<!-- source-image: -->');
+      }
+      image.push(imageLine(imgPath, n, style));
     }
     if (image.length > 0) {
       out.push(...image, '');
@@ -223,7 +300,7 @@ export const withPageInfo = (
     if (marks.length > 0) {
       out.push(...marks, '');
     }
-    if (embed < 0) {
+    if (imgPath === null && style === 'obsidian') {
       // no image to hold it: on a line of its own (Obsidian)
       out.push(`^p${n}`, '');
     }

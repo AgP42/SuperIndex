@@ -38,6 +38,8 @@ export type Settings = {
   png: boolean; // pages/<Note>_p001.png
   // 1.3: Build the .md, the same rules for the three kinds of files
   mdRules: Record<MdKind, MdRules>;
+  // 1.12.3: the notes' .md: standard Markdown (any reader) or Obsidian's form
+  mdStyle: 'standard' | 'obsidian';
   // Export
   folder: string; // absolute destination folder
   changes: boolean; // a change package after every export (in <folder>/EXPORT_CHANGES)
@@ -132,6 +134,7 @@ export const DEFAULTS: Settings = {
   audioSectionMin: 5,
   audioHeadings: 'time',
   mdRules: {notes: DEFAULT_RULES, docs: DEFAULT_RULES, audio: DEFAULT_RULES},
+  mdStyle: 'standard',
   textScale: 1,
   searchHistory: [],
 };
@@ -282,6 +285,11 @@ export const sanitizeSettings = (obj: unknown): Settings => {
       o.audioSectionMin,
       [0, 2, 5, 10] as const,
       DEFAULTS.audioSectionMin,
+    ),
+    mdStyle: oneOf(
+      o.mdStyle,
+      ['standard', 'obsidian'] as const,
+      DEFAULTS.mdStyle,
     ),
     mdRules: {
       notes: rulesOf(

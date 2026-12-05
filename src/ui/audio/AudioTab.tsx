@@ -165,7 +165,7 @@ export function AudioTab(props: {
   };
   const choose = (r: AudioRec): void => {
     setCand(null);
-    findNoteCandidates(s, recStart(r))
+    findNoteCandidates(s, recStart(r), r.seconds)
       .then(list => live.current && setCand({stem: r.stem, list}))
       .catch(oops);
   };

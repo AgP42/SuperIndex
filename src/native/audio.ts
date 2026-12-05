@@ -3,6 +3,7 @@
 // kept on the SD card) → transcribed by Mistral Voxtral in parts of 40 min
 // at most → <export folder>/Audio/<YYYY-MM>/<stem>_Voxtral.md. Each step is
 // in the journal. Nothing is sent twice: audio.json remembers every file.
+import {tabletTextPath} from '../core/export/tabletText';
 import {listDirNative, pluginDir, readStateJson, writeTextAtomic} from './fs';
 import {overlayModule} from './overlayModule';
 import {USER_DIR, type Settings} from './settings';
@@ -670,7 +671,9 @@ export const transcribeRec = async (
   // 1.5: the topics call also runs when a note is linked, whatever the
   // headings mode: the note feeds the overview and the speakers' names
   const linked =
-    (await linkByItself(s, rec.stem, startMs).catch(() => null)) !== null;
+    (await linkByItself(s, rec.stem, startMs, rec.seconds ?? tr.seconds).catch(
+      () => null,
+    )) !== null;
   if (s.audioHeadings === 'topics' || linked) {
     say(
       linked
@@ -835,6 +838,7 @@ export const deleteTranscript = async (
   const copy = st.copies?.[stem] ?? audioExportCopy(s, md);
   const files = [
     md,
+    tabletTextPath(md), // 1.12.3: the tablet's .txt
     copy,
     await fullPath(md),
     await audioDataPath(stem),

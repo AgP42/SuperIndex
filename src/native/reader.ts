@@ -31,7 +31,13 @@ export const loadReaderDoc = async (
   if (fk !== null) {
     // a recording's transcript (1.1), or any .md / .txt found by name (1.2):
     // the tablet cannot open them, the reader does
-    const raw = await readTextFileUtf8(notePath).catch(() => null);
+    // 1.12.3: a recording's transcript is a .txt on the tablet: its .md
+    // copy in the export is shown
+    const raw = /_Voxtral\.md$/i.test(notePath)
+      ? await (
+          require('./audioMd') as typeof import('./audioMd')
+        ).readAudioMarkdown(s, notePath)
+      : await readTextFileUtf8(notePath).catch(() => null);
     const title = notePath
       .slice(notePath.lastIndexOf('/') + 1)
       .replace(/_Voxtral\.md$/i, '')

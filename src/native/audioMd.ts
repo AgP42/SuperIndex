@@ -18,9 +18,10 @@ import {readAudioState, updateAudioState, type AudioLink} from './audioStore';
 import {addToPackage, inPackageRun, noteChanges} from './changePackage';
 import {overlayModule} from './overlayModule';
 import {dirname} from '../core/util/docPath';
+import {mdToTabletText, tabletTextPath} from '../core/export/tabletText';
 import {noteName} from '../core/export/naming';
 import {exportDirOf} from '../core/export/layout';
-import type {AudioData} from '../core/audio/audioData';
+import {upgradeData, type AudioData} from '../core/audio/audioData';
 import {sendChat} from '../core/mistral/mistral';
 import {
   TOPICS_EUR_PER_MTOK_IN,
@@ -195,8 +196,18 @@ export const audioMdText = async (
 // Written in Note/Audio and in the export.
 export const writeAudioMd = async (
   s: Settings,
-  d: AudioData,
+  d0: AudioData,
 ): Promise<string> => {
+  // 1.12.3: data from before 1.3: brought up from its .md first (speakers,
+  // parts, date), before that .md is replaced
+  let d = d0;
+  if (d.doc === undefined) {
+    const old = await readAudioMarkdown(s, d.md, false);
+    if (old !== null) {
+      d = upgradeData(d, old);
+      await saveAudioData(d);
+    }
+  }
   const text = await audioMdText(s, d);
   const stem = stemOf(d.md);
   const copy = await audioExportCopyOf(s, d.md);
@@ -213,12 +224,19 @@ export const writeAudioMd = async (
     )?.exists === true
       ? old
       : copy);
-  if (!(await writeTextAtomic(d.md, text))) {
-    throw new Error(`could not write ${d.md}`);
+  // 1.12.3: on the tablet, a .txt (it cannot open a .md); the .md written
+  // there before goes. The export keeps the .md.
+  const txt = tabletTextPath(d.md);
+  if (!(await writeTextAtomic(txt, mdToTabletText(text)))) {
+    throw new Error(`could not write ${txt}`);
   }
   if (!(await writeTextAtomic(copy, text))) {
     throw new Error(`could not write ${copy}`);
   }
+  // the export's .md written: the tablet's old .md can go
+  await overlayModule()
+    ?.deleteFile?.(d.md)
+    .catch(() => null);
   // 1.7: moved (linked to another note, or no more): the old copy goes,
   // here and, through the change package, on the PC
   const moved = prev !== copy;
@@ -331,4 +349,25 @@ export const askTopics = async (
   };
   await saveAudioData(data);
   return {data, eur};
+};
+
+// 1.12.3: a recording's transcript as Markdown (the reader, Rebuild): its
+// copy in the export (the tablet has a .txt), else the .md of before.
+export const readAudioMarkdown = async (
+  s: Settings,
+  md: string,
+  build = true, // none found: made from its data (nothing written)
+): Promise<string | null> => {
+  const stem = stemOf(md);
+  const copy =
+    (await readAudioState().catch(() => null))?.copies?.[stem] ??
+    audioExportCopy(s, md);
+  const found =
+    (await readTextFileUtf8(copy).catch(() => null)) ??
+    (await readTextFileUtf8(md).catch(() => null));
+  if (found !== null || !build) {
+    return found;
+  }
+  const d = await readAudioData(stem).catch(() => null);
+  return d === null ? null : audioMdText(s, d, false).catch(() => null);
 };

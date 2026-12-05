@@ -64,11 +64,12 @@ import {
   markFailed,
   preparedRecs,
   prepareGroup,
+  recStart,
   SilentError,
   transcribeRec,
 } from './audio';
-import {readAudioState, type AudioRec} from './audioStore';
-import {followLinks, notePagesOnce} from './noteLinks';
+import {readAudioState, updateAudioState, type AudioRec} from './audioStore';
+import {followLinks, linkByItself, notePagesOnce} from './noteLinks';
 import {audioExportCopy, readAudioData, writeAudioMd} from './audioMd';
 import {isExcluded} from '../core/export/exclude';
 import {StoppedError, shareListing} from './sdCopy';
@@ -399,6 +400,9 @@ const exportOne = async (
     // 1.12.1: pages Mistral read in an older version, not read by the tablet
     // yet: often only saved again (same image), then never read at all
     const deferred = new Set<number>();
+    // their older tablet reading, kept under its own key until the page is
+    // read again (copied under the new key only when its image is the same)
+    const keepOld = new Map<number, string>();
     let localStore: Awaited<ReturnType<typeof readLocalText>> | null = null;
     await journal(
       `note ${req.path} · ${n} page(s)${
@@ -457,7 +461,8 @@ const exportOne = async (
             .filter(([k]) => k.startsWith(id))
             .sort(([, a], [, b]) => b.at - a.at)[0];
           if (older !== undefined) {
-            local.pages[key] = {...older[1], p};
+            keepOld.set(p, older[0]);
+            local.pages[older[0]] = {...older[1], p}; // its page now
           }
         } else {
           const stored = snap.recogn.get(p) ?? '';
@@ -497,7 +502,10 @@ const exportOne = async (
       }
       checkStop();
       local.private = req.localOnly;
-      await writeLocalText(local, new Set(keys.filter(k => k !== '')));
+      await writeLocalText(
+        local,
+        new Set([...keys.filter(k => k !== ''), ...keepOld.values()]),
+      );
       recognizePending += left;
       textLeft = left;
       journal(
@@ -887,6 +895,15 @@ const exportOne = async (
               // note still points at it, and the next run looks there)
               hit = before;
               reKeyed++;
+              // the same image: its older tablet reading is this ink's
+              const old = keepOld.get(p);
+              if (localStore !== null && old !== undefined) {
+                const e = localStore.pages[old];
+                if (e !== undefined) {
+                  localStore.pages[keys[p]] = {...e, p};
+                  await writeLocalText(localStore).catch(() => false);
+                }
+              }
             }
           }
           if (hit !== undefined) {
@@ -933,6 +950,21 @@ const exportOne = async (
                 await writeLocalText(localStore).catch(() => false);
               }
             }
+          } else if (
+            deferred.has(p) &&
+            localStore !== null &&
+            keys[p] !== '' &&
+            (snap.recogn.get(p) ?? '').trim() !== ''
+          ) {
+            // 1.12.2: a changed page of a real-time recognition note: the
+            // tablet's stored text of this ink replaces the older one kept
+            // (a date stamp written on it is found by the recordings)
+            localStore.pages[keys[p]] = {
+              text: mergeTyped(ink.typed, snap.recogn.get(p) ?? ''),
+              at: Date.now(),
+              p,
+            };
+            await writeLocalText(localStore).catch(() => false);
           }
           if (ink.strokes === 0 && hint.trim().length === 0) {
             out.set(p, {page0: p, kind: 'blank'});
@@ -1122,6 +1154,7 @@ const exportOne = async (
               },
             }),
             pinfo?.info ?? (() => null),
+            s.mdStyle,
           ),
         ),
       );
@@ -2090,9 +2123,59 @@ const transcribeRecordings = async (
   // that moved, or made before 1.7)
   if (!stopAsked) {
     const moved = new Set(await followLinks(s).catch(() => [] as string[]));
+    // 1.12.2: a recording that found no stamped page is looked at again
+    // (the page may have been read since); no Mistral call
+    {
+      const st0 = await readAudioState().catch(() => null);
+      // 1.12.3: once, the recordings never looked at (made before 1.6)
+      const first = st0 !== null && st0.relinked !== true;
+      let all = true;
+      for (const r of Object.values(st0?.recs ?? {})) {
+        if (stopAsked) {
+          all = false;
+          break;
+        }
+        // 1.12.3: a .md written in Note/Audio before: a .txt now
+        if (
+          r.state === 'done' &&
+          r.md !== undefined &&
+          (
+            await overlayModule()
+              ?.fileExists?.(r.md)
+              .catch(() => null)
+          )?.exists === true
+        ) {
+          moved.add(r.stem);
+        }
+        const check = st0?.checks?.[r.stem];
+        if (
+          r.state === 'done' &&
+          r.md !== undefined &&
+          r.deleted !== true &&
+          st0?.links?.[r.stem] === undefined &&
+          (check === 'none' || (first && check === undefined)) &&
+          recStart(r) !== null
+        ) {
+          const l = await linkByItself(s, r.stem, recStart(r), r.seconds).catch(
+            () => null,
+          );
+          if (l !== null) {
+            moved.add(r.stem);
+          }
+        }
+      }
+      if (first && all) {
+        await updateAudioState(a => {
+          a.relinked = true;
+        }).catch(() => undefined);
+      }
+    }
     let placed = 0;
     const st = await readAudioState().catch(() => null);
     for (const r of Object.values(st?.recs ?? {})) {
+      if (stopAsked) {
+        break; // the rest at the next run
+      }
       if (r.state !== 'done' || r.md === undefined) {
         continue;
       }

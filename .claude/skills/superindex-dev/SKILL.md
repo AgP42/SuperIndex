@@ -140,6 +140,12 @@ Reader corrections: `src/native/edits.ts`.
   SD backup), `links.json` (note → its FILE_ID and targets); after a run,
   `refreshNotes` rewrites the notes linking to the notes exported.
 
+- 1.12.3: `s.mdStyle` ('standard' default | 'obsidian'): `withPageInfo(md, info, style)`
+  converts any page image form (`IMAGE_LINE_RE`, `imagePathOf`) and writes `<a id="pN">`
+  + `<img>` + relative links (`relPath`) or Obsidian's. A recording's transcript is
+  `.txt` on the tablet (`core/export/tabletText.ts`), `.md` in the export;
+  `readAudioMarkdown` reads the export copy (reader, edits, Rebuild).
+
 ## Checks (all must pass before a build)
 
 ```bash

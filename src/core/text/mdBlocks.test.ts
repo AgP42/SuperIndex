@@ -153,7 +153,7 @@ describe('the marks line is not edited (1.10)', () => {
     expect(sectionBody(md, 'Page 1', 0)).toBe('Hello');
     const out = replaceSection(md, 'Page 1', 0, 'Hi');
     expect(out).toContain(
-      '<!-- source-image: -->\n![[pages/a.png|400]]\n> ⭐ Starred page · Keywords: x\n\nHi',
+      '<!-- source-image: -->\n![[pages/a.png|400]]\n\n> ⭐ Starred page · Keywords: x\n\nHi',
     );
   });
 });

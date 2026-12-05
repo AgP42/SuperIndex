@@ -2,7 +2,12 @@
 // 1.0: the tablet cannot open .md files). Only what the transcripts use:
 // front matter, headings, paragraphs, lists, quotes, tables, rules. HTML
 // comments (the page image links) are dropped.
-import {BLOCK_ID_RE, MARKS_RE} from '../notefile/pageInfo';
+import {
+  ANCHOR_RE,
+  BLOCK_ID_RE,
+  IMAGE_LINE_RE,
+  MARKS_RE,
+} from '../notefile/pageInfo';
 
 export type Inline = {s: string; bold: boolean};
 export type Block =
@@ -41,10 +46,14 @@ export const parseMd = (md: string): MdDoc => {
   text = text
     .replace(/<!--[\s\S]*?-->/g, '')
     // 1.10: a page's image (Obsidian's embed, or the Markdown form)
-    .replace(/^(!\[\[[^\]\n]+\]\]|!\[\]\(<[^>\n]+>\))( \^p\d+)?\s*$/gm, '')
-    // 1.12: a page's block id, and the links shown by their label
-    .replace(/^\^p\d+\s*$/gm, '')
-    .replace(/\[\[[^\]|\n]*\|([^\]\n]+)\]\]/g, '$1');
+    .replace(
+      /^(!\[\[[^\]\n]+\]\]|!\[[^\]\n]*\]\(<[^>\n]+>\)|<img src="[^"\n]+"[^>\n]*>)( \^p\d+)?\s*$/gm,
+      '',
+    )
+    // 1.12: a page's block id or anchor, and the links shown by their label
+    .replace(/^(\^p\d+|<a id="p\d+"><\/a>)\s*$/gm, '')
+    .replace(/\[\[[^\]|\n]*\|([^\]\n]+)\]\]/g, '$1')
+    .replace(/(^|[^!])\[([^\]\n]+)\]\((<[^>\n]+>|[^)\s]+)\)/g, '$1$2');
   const blocks: Block[] = [];
   let para: string[] = [];
   let table: string[][] = [];
@@ -329,8 +338,9 @@ const sectionLines = (
 // keywords: written by the export from the .note, never by hand)
 const hidden = (l: string): boolean =>
   /^<!--.*-->\s*$/.test(l.trim()) ||
-  /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))( \^p\d+)?$/.test(l.trim()) ||
+  IMAGE_LINE_RE.test(l.trim()) ||
   BLOCK_ID_RE.test(l.trim()) ||
+  ANCHOR_RE.test(l.trim()) ||
   MARKS_RE.test(l.trim());
 
 // A section's body as the user edits it (no heading, no hidden lines).
@@ -362,7 +372,17 @@ export const replaceSection = (
   if (r === null) {
     return null;
   }
-  const keep = lines.slice(r.start, r.end).filter(hidden);
+  // 1.12.3: a blank line after the anchor and after the image (an HTML
+  // block ends at a blank line: the marks after it stay Markdown)
+  const keep = lines
+    .slice(r.start, r.end)
+    .filter(hidden)
+    .flatMap((l, i, a) =>
+      i < a.length - 1 &&
+      (ANCHOR_RE.test(l.trim()) || IMAGE_LINE_RE.test(l.trim()))
+        ? [l, '']
+        : [l],
+    );
   const next = r.end < lines.length ? [''] : [];
   return [
     ...lines.slice(0, r.start),

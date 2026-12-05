@@ -16,7 +16,7 @@ export const copilotReadme = (s: ReadmeSettings, base = ''): string => {
   const main = '_Mistral.md';
   const files = [
     mistral &&
-      "- **`<Notebook>_Mistral.md`** — **start here.** A transcript of the whole notebook, made on the tablet by Mistral from each page's image, the tablet's own recognition and my glossary. Its header gives the notebook's path on the tablet and the date it last changed. One `## Page N` section per page (`## Page N - <title>` when I gave the page a title), light Markdown. Under each page image, a line gives when the page was created and last modified, its star and its keywords; a `> Links:` line lists the links I drew on the page, to another notebook (`[[<Notebook>_Mistral|…]]`), to one of its pages (`#^p24` = page 24) or to a web address. `^pN` at the end of a line only marks page N for those links.",
+      "- **`<Notebook>_Mistral.md`** — **start here.** A transcript of the whole notebook, made on the tablet by Mistral from each page's image, the tablet's own recognition and my glossary. Its header gives the notebook's path on the tablet and the date it last changed. One `## Page N` section per page (`## Page N - <title>` when I gave the page a title), light Markdown. Under each page image, a line gives when the page was created and last modified, its star and its keywords; a `> Links:` line lists the links I drew on the page: to another notebook's transcript, to one of its pages (`#p24` = page 24) or to a web address. `<a id=\"p24\"></a>` (or `^p24`) only marks page 24 for those links.",
     s.png &&
       '- **`pages/<Notebook>_p012.png`** — one image per page (page 12 here). Open it to check a passage, a name, a figure or a drawing.',
   ].filter(Boolean);

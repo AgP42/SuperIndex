@@ -1,5 +1,7 @@
 // SuperIndex 1.3: "Rebuild every .md", the files already written, with the
 // rules of now, from their full copy (mdRules.ts). Nothing goes to Mistral.
+import {mdToTabletText, tabletTextPath} from '../core/export/tabletText';
+import {overlayModule} from './overlayModule';
 import {readTextFileUtf8, readTextFileUtf8Ex, writeTextAtomic} from './fs';
 import type {Settings} from './settings';
 import {readExportLog} from './exportLog';
@@ -10,6 +12,7 @@ import {
   audioExportCopy,
   audioMdText,
   readAudioData,
+  readAudioMarkdown,
   saveAudioData,
   writeAudioMd,
   type AudioData,
@@ -87,7 +90,11 @@ const rebuilt = async (
   templates: Record<MdKind, string | null>,
   keep = true, // false: an example, nothing written
 ): Promise<{cur: string; next: string} | null> => {
-  const cur = await readTextFileUtf8(f.md).catch(() => null);
+  // 1.12.3: a recording's .md is its copy in the export (a .txt on the tablet)
+  const cur =
+    f.kind === 'audio'
+      ? await readAudioMarkdown(s, f.md)
+      : await readTextFileUtf8(f.md).catch(() => null);
   if (cur === null) {
     return null; // deleted (by hand?): never written back
   }
@@ -140,7 +147,8 @@ const rebuilt = async (
     ) {
       // 1.12: titles, dates, links and block ids too
       const pi = await pageInfoOf(s, f.note, snap).catch(() => null);
-      const marked = pi === null ? full : withPageInfo(full, p => pi.info(p));
+      const marked =
+        pi === null ? full : withPageInfo(full, p => pi.info(p), s.mdStyle);
       if (marked !== full) {
         full = marked;
         if (keep) {
@@ -224,7 +232,16 @@ const rebuildAllNow = async (
       out.same++;
       continue;
     }
-    let ok = await writeTextAtomic(f.md, r.next);
+    // 1.12.3: a recording: a .txt on the tablet (the .md of before goes)
+    let ok =
+      f.kind === 'audio'
+        ? await writeTextAtomic(tabletTextPath(f.md), mdToTabletText(r.next))
+        : await writeTextAtomic(f.md, r.next);
+    if (ok && f.kind === 'audio') {
+      await overlayModule()
+        ?.deleteFile?.(f.md)
+        .catch(() => null);
+    }
     for (const c of f.copies) {
       ok = (await writeTextAtomic(c, r.next)) && ok;
     }
@@ -356,7 +373,7 @@ const topicsForAllNow = async (
       try {
         let d = d0;
         if (d.doc === undefined) {
-          const cur = (await readTextFileUtf8(d.md).catch(() => null)) ?? '';
+          const cur = (await readAudioMarkdown(s, d.md)) ?? '';
           const fp = await fullPath(d.md);
           d = upgradeData(
             d,

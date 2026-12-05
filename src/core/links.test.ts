@@ -92,3 +92,26 @@ describe('links (audio ↔ note)', () => {
     expect(clipWords('short text', 1500)).toBe('short text');
   });
 });
+
+describe('a stamp written during the recording (1.12.2)', () => {
+  it('counts, within the recording only', () => {
+    // 4 Dec: a 51-min meeting from 12:09, the page stamped at 12:27
+    const start = new Date(2026, 11, 4, 12, 9).getTime();
+    const notes = [
+      {path: '/n/Project_B.note', pages: [{p: 30, text: 'x 2026-12-04 12:27 y'}]},
+    ];
+    expect(matchCandidates(start, notes, 15)).toEqual([]);
+    expect(matchCandidates(start, notes, 15, 51 * 60_000)).toHaveLength(1);
+    expect(matchCandidates(start, notes, 15, 10 * 60_000)).toEqual([]);
+  });
+
+  it('a stamp near the start wins over one later in a long recording', () => {
+    const start = new Date(2026, 11, 4, 9, 0).getTime();
+    const notes = [
+      {path: '/n/A.note', pages: [{p: 0, text: '2026-12-04 09:02'}]},
+      {path: '/n/B.note', pages: [{p: 0, text: '2026-12-04 11:00'}]},
+    ];
+    const c = matchCandidates(start, notes, 15, 3 * 3600_000);
+    expect(c.map(x => x.path)).toEqual(['/n/A.note']);
+  });
+});

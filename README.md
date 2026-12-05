@@ -102,6 +102,12 @@ SuperIndex/
   address. The target is found by its note id, so a moved or renamed note keeps its
   links; the notes linking to a note are rewritten when it is exported again. Search
   `d:` also finds the pages changed that day.
+- **Markdown for any reader (1.12.3).** By default the notes' .md use standard Markdown:
+  `<img src="pages/…png" width="400">`, relative links `[Project_B, page 24](<…/Project_B_Mistral.md#p24>)`
+  to `<a id="p24"></a>` marks. Read them in VS Code (Ctrl+Shift+V). Settings → Page layout
+  (.md) → Markdown for: Obsidian brings back its own form (Rebuild converts).
+- **Recordings on the tablet as .txt (1.12.3).** `Note/Audio/*_Voxtral.txt` is plain text the
+  tablet opens; the export keeps the `.md`.
   Notes exported before 1.10 get this line without Mistral: Settings → Page layout (.md)
   → **Rebuild every .md of the notes** (it reads each `.note`; a note whose page count
   changed since its export is left for its next export).

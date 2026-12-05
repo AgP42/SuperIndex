@@ -10,6 +10,7 @@ import {readTranscriptCache, type NoteCache} from './mistralNative';
 import {pluginDir, readStateJson, writeTextAtomic} from './fs';
 import {isExcluded} from '../core/export/exclude';
 import {exportPaths} from '../core/export/layout';
+import {dirname, relPath} from '../core/util/docPath';
 import {pageKeys} from '../core/export/parts';
 import {pageIdTime, stampOf} from '../core/util/pageDate';
 import {findCached} from '../core/mistral/transcribe';
@@ -151,12 +152,17 @@ const resolve = async (
     }
     page ??= l.objPage > 0 ? l.objPage : undefined;
   }
+  // standard Markdown: the target .md from the linking .md's folder
+  const rel = relPath(
+    dirname(transcriptFile(s, self.path)),
+    transcriptFile(s, target),
+  );
   if (target === self.path || (self.fileId && l.fileId === self.fileId)) {
     return page !== undefined
       ? {kind: 'self', page}
-      : {kind: 'note', file: mdName(s, target, names), name};
+      : {kind: 'note', file: mdName(s, target, names), rel, name};
   }
-  return {kind: 'note', file: mdName(s, target, names), name, page};
+  return {kind: 'note', file: mdName(s, target, names), rel, name, page};
 };
 
 // The target's .md as Obsidian finds it: its name, or its path from
@@ -217,7 +223,7 @@ export const notePageInfo = async (
       if (l.fileId !== '' && l.fileId !== 'none' && l.fileId !== det.fileId) {
         targets.add(l.fileId);
       }
-      links.set(l.p, [...(links.get(l.p) ?? []), linkMd(t)]);
+      links.set(l.p, [...(links.get(l.p) ?? []), linkMd(t, s.mdStyle)]);
     }
   }
   const titles = new Map<number, {level: number; y: number; words: string}>();

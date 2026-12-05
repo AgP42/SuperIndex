@@ -51,10 +51,21 @@ export const matchCandidates = (
     pages: ReadonlyArray<{p: number; text: string; id?: string}>;
   }>,
   windowMin = 15,
+  // 1.12.2: the recording's length: a stamp written during it counts too
+  // (a page stamped 18 min into a 51-min meeting)
+  durationMs = 0,
 ): NoteCandidate[] => {
   if (audioStartMs === null) {
     return [];
   }
+  // a stamp near the start wins: one written later in a long recording
+  // (a second meeting) is only looked at when there is none
+  const nearStart = notes.some(n =>
+    n.pages.some(pg => {
+      const st = parseStamp(pg.text);
+      return st !== null && Math.abs(st.ms - audioStartMs) / 60000 <= windowMin;
+    }),
+  );
   const out: NoteCandidate[] = [];
   for (const n of notes) {
     let best: NoteCandidate | null = null;
@@ -64,8 +75,10 @@ export const matchCandidates = (
         continue;
       }
       const deltaMin = Math.abs(st.ms - audioStartMs) / 60000;
+      const during =
+        st.ms >= audioStartMs && st.ms <= audioStartMs + durationMs;
       if (
-        deltaMin <= windowMin &&
+        (deltaMin <= windowMin || (during && !nearStart)) &&
         (best === null || deltaMin < best.deltaMin)
       ) {
         best = {
@@ -101,12 +114,15 @@ export const mdPageText = (
 ): string => {
   md = md
     .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/^!\[\[[^\]\n]+\]\]( \^p\d+)?\s*$/gm, '') // the page's image
+    .replace(
+      /^(!\[\[[^\]\n]+\]\]|!\[[^\]\n]*\]\(<[^>\n]+>\)|<img src="[^"\n]+"[^>\n]*>)( \^p\d+)?\s*$/gm,
+      '',
+    ) // the page's image
     .replace(
       /^> (Page created |⭐ Starred page|Keywords: |Last modified |Links: ).*$/gm,
       '',
     ) // the .note's marks
-    .replace(/^\^p\d+\s*$/gm, '');
+    .replace(/^(\^p\d+|<a id="p\d+"><\/a>)\s*$/gm, '');
   const m = new RegExp(`^## Page ${page0 + 1}\\b`, 'm').exec(md);
   if (m === null) {
     return clipWords(md, maxWords); // no page structure: all of it

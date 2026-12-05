@@ -6,7 +6,7 @@
 // (## Page N, ## Chapter N, ## mm:ss) never change: the reader and the
 // search use them.
 import {MARKS_RE, imageLines} from '../mistral/transcribe';
-import {BLOCK_ID_RE} from '../notefile/pageInfo';
+import {ANCHOR_RE, BLOCK_ID_RE, IMAGE_LINE_RE} from '../notefile/pageInfo';
 
 export type MdKind = 'notes' | 'docs' | 'audio';
 
@@ -169,25 +169,38 @@ export const parseMdModel = (text: string): MdModel => {
 // 1.10 "<!-- source-image: -->" then the Obsidian embed "![[pages/X.png|400]]".
 const IMAGE_RE = /^<!-- source-image:.*-->$/;
 const OLD_IMAGE_RE = /^<!-- source-image: (.+?) -->$/;
-// 1.12: the page's block id after it (" ^p7", what a link points at)
-const EMBED_RE = /^(!\[\[[^\]]+\]\]|!\[\]\(<[^>]+>\))( \^p\d+)?$/;
+// 1.12: the page's block id after it (" ^p7", what a link points at);
+// 1.12.3: or the standard form "<img src=…>" (IMAGE_LINE_RE)
+const EMBED_RE = IMAGE_LINE_RE;
 // The image lines at the top of a section, in the 1.10 form (an older file
-// is brought to it), and how many lines they take.
+// is brought to it), and how many lines they take. lead (1.12.3): the
+// page's anchor above them (standard Markdown), always kept.
 const sectionImage = (
-  lines: readonly string[],
-): {image: string[]; rest: string[]} => {
+  all: readonly string[],
+): {lead: string[]; image: string[]; rest: string[]} => {
+  let lead: string[] = [];
+  let lines = all;
+  if (ANCHOR_RE.test(all[0] ?? '')) {
+    let i = 1;
+    while (i < all.length && all[i].trim() === '') {
+      i++;
+    }
+    lead = [all[0], ...(i > 1 ? [''] : [])];
+    lines = all.slice(i);
+  }
   const old = OLD_IMAGE_RE.exec(lines[0] ?? '');
   if (old !== null) {
     return {
+      lead,
       image: imageLines(old[1]),
       rest: lines.slice(1),
     };
   }
   if (IMAGE_RE.test(lines[0] ?? '')) {
     const n = EMBED_RE.test(lines[1] ?? '') ? 2 : 1;
-    return {image: lines.slice(0, n), rest: lines.slice(n)};
+    return {lead, image: lines.slice(0, n), rest: lines.slice(n)};
   }
-  return {image: [], rest: [...lines]};
+  return {lead, image: [], rest: [...lines]};
 };
 const isBlank = (s: MdSection): boolean => {
   // the marks line (date, star, keywords) does not make a page written on
@@ -197,7 +210,8 @@ const isBlank = (s: MdSection): boolean => {
       !IMAGE_RE.test(l) &&
       !EMBED_RE.test(l) &&
       !MARKS_RE.test(l) &&
-      !BLOCK_ID_RE.test(l.trim()),
+      !BLOCK_ID_RE.test(l.trim()) &&
+      !ANCHOR_RE.test(l.trim()),
   );
   return text.length === 1 && text[0].trim() === '(blank page)';
 };
@@ -308,14 +322,14 @@ export const renderMd = (
     if (!rules.blank && isBlank(s)) {
       continue;
     }
-    const {image, rest} = sectionImage(s.lines);
+    const {lead, image, rest} = sectionImage(s.lines);
     // 1.12: without the image, its block id stays (a link points at it)
     const id = / (\^p\d+)$/.exec(image[image.length - 1] ?? '');
     const lines = rules.images
-      ? [...image, ...rest]
+      ? [...lead, ...image, ...rest]
       : image.length > 0
-      ? withId(trimBlank(rest), id?.[1])
-      : rest;
+      ? [...lead, ...withId(trimBlank(rest), id?.[1])]
+      : [...lead, ...rest];
     if (body.length > 0) {
       body.push('');
     }

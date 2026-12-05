@@ -22,3 +22,14 @@ export const dirname = (path: string): string => {
   const i = path.lastIndexOf('/');
   return i === -1 ? '' : path.slice(0, i);
 };
+
+// 1.12.3: the path of `to` from the folder `fromDir` ("../B/b.md").
+export const relPath = (fromDir: string, to: string): string => {
+  const a = fromDir.split('/').filter(Boolean);
+  const b = to.split('/').filter(Boolean);
+  let i = 0;
+  while (i < a.length && i < b.length - 1 && a[i] === b[i]) {
+    i++;
+  }
+  return [...a.slice(i).map(() => '..'), ...b.slice(i)].join('/');
+};

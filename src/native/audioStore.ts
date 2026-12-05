@@ -55,6 +55,11 @@ export type AudioState = {
   // 1.7: where each transcript's copy is in the export (it moves with its
   // linked note)
   copies?: Record<string, string>;
+  // 1.12.3: the recordings made before the links by themselves were looked
+  // at once
+  relinked?: boolean;
+  // 1.12.3: recordings the user unlinked by hand: never linked by itself
+  unlinked?: Record<string, true>;
 };
 
 export const sourceKey = (f: AudioSource): string =>
