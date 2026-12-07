@@ -32,6 +32,10 @@ export const localTextDir = async (): Promise<string | null> => {
   return d === null ? null : `${d}/localtext`;
 };
 
+// 1.13.2: the file of a note's reading by the tablet (to delete it)
+export const localTextFile = (notePath: string): Promise<string | null> =>
+  fileOf(notePath);
+
 const fileOf = async (notePath: string): Promise<string | null> => {
   const d = await localTextDir();
   if (d === null) {

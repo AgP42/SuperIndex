@@ -131,3 +131,95 @@ export const mdPageText = (
   const next = /^## /m.exec(rest);
   return clipWords(next !== null ? rest.slice(0, next.index) : rest, maxWords);
 };
+
+// 1.13.3: a note chosen by hand. The tablet names each page by its creation
+// time (PAGEID "P20261207083512…"): with no stamp near the recording, the
+// pages written the same day, closest to it first, are offered too.
+export type NotePageIds = {
+  path: string;
+  ids: ReadonlyArray<{p: number; id: string}>;
+  last?: number; // its last page known (from its transcript), no PAGEID
+};
+
+const sameDay = (a: number, b: number): boolean => {
+  const x = new Date(a);
+  const y = new Date(b);
+  return (
+    x.getFullYear() === y.getFullYear() &&
+    x.getMonth() === y.getMonth() &&
+    x.getDate() === y.getDate()
+  );
+};
+
+// A page's distance to the recording: 0 while it plays, else minutes away.
+const distMin = (t: number, startMs: number, durationMs: number): number =>
+  t < startMs
+    ? (startMs - t) / 60000
+    : t > startMs + durationMs
+    ? (t - startMs - durationMs) / 60000
+    : 0;
+
+// One per note (its page closest to the recording), the same calendar day.
+export const writtenCandidates = (
+  audioStartMs: number | null,
+  durationMs: number,
+  notes: readonly NotePageIds[],
+  pageIdTime: (id: string) => number | null,
+): NoteCandidate[] => {
+  if (audioStartMs === null) {
+    return [];
+  }
+  const out: NoteCandidate[] = [];
+  for (const n of notes) {
+    let best: NoteCandidate | null = null;
+    for (const x of n.ids) {
+      const t = pageIdTime(x.id);
+      if (t === null || !sameDay(t, audioStartMs)) {
+        continue;
+      }
+      const deltaMin = distMin(t, audioStartMs, durationMs);
+      if (best === null || deltaMin < best.deltaMin) {
+        best = {path: n.path, page: x.p, pageId: x.id, stampMs: t, deltaMin};
+      }
+    }
+    if (best !== null) {
+      out.push(best);
+    }
+  }
+  return out.sort((a, b) => a.deltaMin - b.deltaMin);
+};
+
+// A note picked by its name: its page created closest to the recording,
+// else its last page.
+export const pickedPage = (
+  audioStartMs: number | null,
+  durationMs: number,
+  n: NotePageIds,
+  pageIdTime: (id: string) => number | null,
+): NoteCandidate => {
+  let best: NoteCandidate | null = null;
+  for (const x of n.ids) {
+    const t = pageIdTime(x.id);
+    if (t === null || audioStartMs === null) {
+      continue;
+    }
+    const deltaMin = distMin(t, audioStartMs, durationMs);
+    if (best === null || deltaMin < best.deltaMin) {
+      best = {path: n.path, page: x.p, pageId: x.id, stampMs: t, deltaMin};
+    }
+  }
+  if (best !== null) {
+    return best;
+  }
+  const last = [...n.ids].sort((a, b) => b.p - a.p)[0];
+  if (last === undefined && n.last !== undefined) {
+    return {path: n.path, page: n.last, stampMs: 0, deltaMin: Infinity};
+  }
+  return {
+    path: n.path,
+    page: last?.p ?? 0,
+    ...(last !== undefined ? {pageId: last.id} : {}),
+    stampMs: 0,
+    deltaMin: Infinity,
+  };
+};

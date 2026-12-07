@@ -53,6 +53,37 @@ export const forgetGoneNotes = async (s: Settings): Promise<GoneNotes> => {
     ).catch(() => undefined);
     return {names: [], files: []};
   }
+  const {done, files} = await removeNoteExports(
+    s,
+    gone,
+    'Notes no longer on the tablet',
+  );
+  if (done.length === 0) {
+    return {names: [], files: []};
+  }
+  const names = done.map(p =>
+    p.slice(p.lastIndexOf('/') + 1).replace(/\.note$/i, ''),
+  );
+  log(TAG, `${done.length} gone: ${done.join(', ')}`);
+  for (const p of done) {
+    await journal(
+      `  Note no longer on the tablet: ${p} → its export removed`,
+    ).catch(() => undefined);
+  }
+  return {names, files};
+};
+
+// 1.13.2: a note's export (its .md, page images, PDF, in the export folder
+// only), and its full copy in the plugin; the PC deletes them too (change
+// package), then the export memory forgets the note. Returns the notes
+// whose export is all gone, and the files.
+export const removeNoteExports = async (
+  s: Settings,
+  paths: readonly string[],
+  why: string,
+): Promise<{done: string[]; files: string[]}> => {
+  const exportLog = await readExportLog();
+  const gone = paths.filter(p => exportLog[p] !== undefined);
   const mod = overlayModule();
   // true: deleted, or already not there (the native delete says so)
   const del = async (f: string): Promise<boolean> =>
@@ -89,7 +120,7 @@ export const forgetGoneNotes = async (s: Settings): Promise<GoneNotes> => {
       files.push(...own);
     } else {
       await journal(
-        `  ⚠ Note no longer on the tablet: ${p} — some of its export could not be deleted, tried again next time`,
+        `  ⚠ ${why}: ${p} — some of its export could not be deleted`,
       ).catch(() => undefined);
     }
   }
@@ -102,22 +133,13 @@ export const forgetGoneNotes = async (s: Settings): Promise<GoneNotes> => {
     }
   }
   if (done.length === 0) {
-    return {names: [], files: []};
+    return {done, files};
   }
   // the PC deletes them too: in the package BEFORE they are forgotten (a
   // package not written: tried again next time, the deletes are no-ops)
   if (s.changes && files.length > 0) {
-    await addToPackage(s, 'Notes no longer on the tablet', [], files);
+    await addToPackage(s, why, [], files);
   }
   await forgetExports(done);
-  const names = done.map(p =>
-    p.slice(p.lastIndexOf('/') + 1).replace(/\.note$/i, ''),
-  );
-  log(TAG, `${done.length} gone: ${done.join(', ')}`);
-  for (const p of done) {
-    await journal(
-      `  Note no longer on the tablet: ${p} → its export removed`,
-    ).catch(() => undefined);
-  }
-  return {names, files};
+  return {done, files};
 };

@@ -50,6 +50,15 @@ import {
   type TranscriptPage,
 } from '../core/mistral/transcribe';
 import {
+  closeRedo,
+  inRedo,
+  openRedo,
+  redoDone,
+  redoFailed,
+} from '../core/mistral/redo';
+import {clearRedoFlag} from './redoFlags';
+import {adoptReadings, forgetReadingsIndex} from './adoptReadings';
+import {
   PNG_SCALE,
   PNG_WHITE,
   readSettings,
@@ -336,6 +345,7 @@ class NoteFailed extends Error {
 
 const RENDER_TIMEOUT_MS = 120_000;
 const MISTRAL_PARALLEL = 3;
+const SAVE_EVERY = 10; // pages read by Mistral between two saves
 const secs = (t0: number): string =>
   `${((Date.now() - t0) / 1000).toFixed(1)} s`;
 
@@ -423,8 +433,28 @@ const exportOne = async (
       const keys = pageKeys(n, snap.ids, snap.revs);
       const local = await readLocalText(req.path);
       localStore = local;
+      // 1.13.1: a note moved or renamed takes its pages' readings from
+      // where they were (the same page, the same ink): not paid again
+      if (useMistral) {
+        const ad = await adoptReadings(req.path, keys, s.excluded).catch(
+          () => null,
+        );
+        if (ad !== null && ad.pages > 0) {
+          await journal(
+            `  ${ad.pages} page reading(s) taken from ${ad.from
+              .map(noteName)
+              .join(', ')} (moved or renamed): not sent again`,
+            true,
+          ).catch(() => undefined);
+        }
+      }
       // An exported note's pages already read by Mistral need no hint.
       const mcache = useMistral ? await readTranscriptCache(req.path) : null;
+      // 1.13: pages to read again: the tablet's text is their hint again
+      const redo0 =
+        mcache?.redo !== undefined
+          ? openRedo(mcache.redo, keys, mcache.pages)
+          : undefined;
       let recognized = 0;
       let reused = 0;
       let left = 0;
@@ -439,6 +469,7 @@ const exportOne = async (
         } else if (
           mcache !== null &&
           key !== '' &&
+          !inRedo(redo0, key) &&
           findCached(mcache.pages, key, '') !== undefined
         ) {
           // Mistral read it already: nothing to read here (1.1.4: checked
@@ -447,6 +478,7 @@ const exportOne = async (
         } else if (
           mcache !== null &&
           key !== '' &&
+          !inRedo(redo0, key) &&
           hadOtherInk(mcache.pages, key)
         ) {
           // 1.12.1: read by Mistral in an older version: read here only if
@@ -770,7 +802,12 @@ const exportOne = async (
         );
       }
       const cache = await readTranscriptCache(req.path);
+      // 1.13: a note to read again: its pages settled now (see redo.ts)
+      if (cache.redo !== undefined) {
+        cache.redo = openRedo(cache.redo, keys, cache.pages);
+      }
       const out = new Map<number, TranscriptPage>();
+      const redoPages: number[] = []; // 1.13: pages sent to be read again
       let sent = 0;
       let fromCache = 0;
       let reKeyed = 0; // 1.4.1: same image, only saved at a new place
@@ -780,6 +817,9 @@ const exportOne = async (
       let eur = 0;
       const inFlight = new Set<Promise<void>>();
       let cacheSaved = true;
+      // 1.13.1: saved every few pages read, not only at the end: a plugin
+      // killed in the middle loses only these (paid again)
+      let readSinceSave = 0;
       // One page read by one model. OCR 4 reads the image alone (no prompt,
       // glossary or hint); the chat models get all three.
       const callModel = async (
@@ -853,6 +893,11 @@ const exportOne = async (
               p,
               ...(mod !== undefined ? {mod} : {}),
             };
+            redoDone(cache.redo, keys[p]); // saved with its reading
+            if (++readSinceSave >= SAVE_EVERY) {
+              readSinceSave = 0;
+              await writeTranscriptCache(cache).catch(() => false);
+            }
           }
           sent++;
         } else {
@@ -871,13 +916,21 @@ const exportOne = async (
         for (const [i, p] of pages0.entries()) {
           checkStop();
           // A page already read keeps its text, whichever model read it.
-          let hit = findCached(cache.pages, keys[p], spec.id);
+          // 1.13: a page to read again is sent, whatever is cached
+          const again = inRedo(cache.redo, keys[p]);
+          if (again) {
+            redoPages.push(p);
+          }
+          let hit = again
+            ? undefined
+            : findCached(cache.pages, keys[p], spec.id);
           // 1.4.1: the same page, only saved at a new place (its image is
           // identical): its transcript is kept under its new key, not paid
           // again
           const was = unchanged.get(p);
           if (
             hit === undefined &&
+            !again &&
             was !== undefined &&
             keys[p] !== '' &&
             was.to === keys[p] // the very key whose image was compared
@@ -890,6 +943,8 @@ const exportOne = async (
                 p,
                 // only saved again: its change date stays
                 ...(before.mod !== undefined ? {mod: before.mod} : {}),
+                // 1.13: and its correction by hand stays one
+                ...(before.orig !== undefined ? {orig: before.orig} : {}),
               };
               // (its previous place stays: after a Stop, the record of the
               // note still points at it, and the next run looks there)
@@ -978,6 +1033,7 @@ const exportOne = async (
                   ? {mod: Date.now()}
                   : {}),
               };
+              redoDone(cache.redo, keys[p]);
             }
             ctx.unit();
             continue;
@@ -996,6 +1052,7 @@ const exportOne = async (
               fallback: hint,
             });
             gaveUp++;
+            redoDone(cache.redo, keys[p]); // never paid a third time
             ctx.unit();
             continue;
           }
@@ -1085,7 +1142,37 @@ const exportOne = async (
       } finally {
         // Even on Stop: the pages already paid for are kept.
         await Promise.all(inFlight).catch(() => undefined);
+        // 1.13: a page to read again that failed (or was given up) keeps
+        // its reading before in the .md; tried twice at most (each try may
+        // have been billed)
+        for (const p of redoPages) {
+          if (out.get(p)?.kind !== 'failed') {
+            continue;
+          }
+          redoFailed(cache.redo, keys[p]);
+          const before = findCached(cache.pages, keys[p], spec.id);
+          if (before !== undefined) {
+            out.set(
+              p,
+              before.md.length > 0
+                ? {page0: p, kind: 'text', md: before.md, model: before.model}
+                : {page0: p, kind: 'blank'},
+            );
+          }
+        }
+        cache.redo = closeRedo(cache.redo);
+        if (cache.redo === undefined) {
+          delete cache.redo;
+        }
+        // 1.13.2: read in full again after a Delete: back to normal
+        if (cache.fresh === true && !stopAsked && failed === 0) {
+          delete cache.fresh;
+        }
         cacheSaved = await writeTranscriptCache(cache).catch(() => false);
+        // the readings first, then the mark: in between, a free run at most
+        if (cacheSaved && cache.redo === undefined) {
+          await clearRedoFlag(req.path).catch(() => undefined);
+        }
       }
       // 1.3.5: pages paid but not kept: say it, and keep the note "modified"
       // (not recorded as exported). After the finally, so a Stop stays a Stop.
@@ -1274,6 +1361,7 @@ const runJob = async (
   };
   retryRun = null;
   recognizeLeftMs = RECOGNIZE_BUDGET_MS;
+  forgetReadingsIndex(); // 1.13.1: the readings as they are now
   recognizePending = 0;
   set({
     ...IDLE,

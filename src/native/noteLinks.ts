@@ -25,8 +25,12 @@ import {
   clipWords,
   matchCandidates,
   mdPageText,
+  pickedPage,
+  writtenCandidates,
   type NoteCandidate,
+  type NotePageIds,
 } from '../core/links';
+import {pageIdTime} from '../core/util/pageDate';
 import {noteName} from '../core/export/naming';
 
 const MAX_DEPTH = 8; // same as the names walk (searchSource)
@@ -61,6 +65,7 @@ const walkNotes = async (
 type NotePages = {
   path: string;
   pages: Array<{p: number; text: string; id?: string}>;
+  ids: Array<{p: number; id: string}>; // its pages now, by PAGEID (1.13.3)
 };
 
 // Do all reads every note's pages once for all its recordings (a walk and a
@@ -93,7 +98,7 @@ const readNotePages = (
 // its "## Page N" headings.
 const readNotePagesNow = async (
   s: Settings,
-): Promise<{walked: number; notes: NotePages[]}> => {
+): Promise<{walked: number; notes: NotePages[]; open?: string[]}> => {
   const paths: string[] = [];
   for (const r of NOTE_ROOTS) {
     await walkNotes(r, 0, paths);
@@ -158,11 +163,16 @@ const readNotePagesNow = async (
         });
       }
     }
-    if (pages.length > 0) {
-      notes.push({path: p, pages});
+    const ids = [...live].map(([id, at]) => ({p: at, id}));
+    if (pages.length > 0 || ids.length > 0) {
+      notes.push({path: p, pages, ids});
     }
   }
-  return {walked: paths.length, notes};
+  return {
+    walked: paths.length,
+    notes,
+    open: paths.filter(p => !isExcluded(p, s.excluded)),
+  };
 };
 
 // The notes with a stamped page near the recording's start, best first.
@@ -180,7 +190,9 @@ export const findNoteCandidates = async (
     (seconds ?? 0) * 1000,
   );
   await journal(
-    `  link note: ${walked} note(s) walked, ${notes.length} with text, ${
+    `  link note: ${walked} note(s) walked, ${
+      notes.filter(n => n.pages.length > 0).length
+    } with text, ${
       c.length
     } candidate(s) within ${WINDOW_MIN} min or during it, in ${
       Date.now() - t0
@@ -189,6 +201,63 @@ export const findNoteCandidates = async (
   ).catch(() => undefined);
   return c;
 };
+
+// 1.13.3: what a recording's sheet offers to link it by hand: the notes
+// stamped near it, the pages written that day (by their PAGEID's time),
+// and every note that is not private (picked by its name).
+export const findNotePicks = async (
+  s: Settings,
+  audioStartMs: number | null,
+  seconds: number | null = null,
+): Promise<{
+  stamped: NoteCandidate[];
+  written: NoteCandidate[];
+  notes: NotePageIds[];
+}> => {
+  // its own walk, never the one a running Do all shares (notePagesOnce):
+  // a tap during an export must not give Do all an older snapshot
+  const t0 = Date.now();
+  const {walked, notes, open} = await readNotePagesNow(s);
+  const dur = (seconds ?? 0) * 1000;
+  const stamped = matchCandidates(audioStartMs, notes, WINDOW_MIN, dur);
+  const near = new Set(stamped.map(c => c.path));
+  const written = writtenCandidates(audioStartMs, dur, notes, pageIdTime)
+    .filter(c => !near.has(c.path))
+    .filter(c => c.deltaMin <= 12 * 60);
+  await journal(
+    `  link note by hand: ${walked} note(s) walked, ${
+      stamped.length
+    } stamped near it, ${written.length} written that day, in ${
+      Date.now() - t0
+    } ms`,
+    true,
+  ).catch(() => undefined);
+  // every note that is not private, even one with nothing read yet
+  const known = new Map(notes.map(n => [n.path, n]));
+  return {
+    stamped,
+    written,
+    notes: (open ?? [])
+      .map(path => {
+        const n = known.get(path);
+        const last = Math.max(-1, ...(n?.pages ?? []).map(x => x.p));
+        return {
+          path,
+          ids: n?.ids ?? [],
+          ...(last >= 0 ? {last} : {}),
+        };
+      })
+      .sort((a, b) => noteName(a.path).localeCompare(noteName(b.path))),
+  };
+};
+
+// A note picked by its name: its page created closest to the recording.
+export const pickNotePage = (
+  audioStartMs: number | null,
+  seconds: number | null,
+  n: NotePageIds,
+): NoteCandidate =>
+  pickedPage(audioStartMs, (seconds ?? 0) * 1000, n, pageIdTime);
 
 // The stamped page's text: the note's transcript .md when it exists (cut at
 // its "## Page N"), else the tablet's stored reading of that page. Clipped.

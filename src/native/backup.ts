@@ -598,6 +598,8 @@ export const importBackup = async (dir = BACKUP_DIR): Promise<ImportResult> => {
       path: c.path,
       pages: {...c.pages, ...cur.pages},
       ...(Object.keys(cut).length > 0 ? {cut} : {}),
+      // 1.13: a note waiting to be read again stays so
+      ...(cur.redo !== undefined ? {redo: cur.redo} : {}),
     });
     if (!ok) {
       throw new Error('could not save the transcripts');

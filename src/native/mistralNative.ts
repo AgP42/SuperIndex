@@ -1,6 +1,7 @@
 // The Mistral transcript's tablet side (v0.4.0): the API key, the prompt and
 // glossary files, the cache of transcribed pages, the INTERNET permission
 // and the native POST that streams the page image.
+import type {Redo} from '../core/mistral/redo';
 import {rateReset} from '../core/mistral/rateGovernor';
 import {fnv} from '../core/util/hash';
 import {PluginManager} from 'sn-plugin-lib';
@@ -284,6 +285,11 @@ export type NoteCache = {
   // 1.3.12: pages (ink + model) whose answer was cut at the token limit,
   // and how many times: after 2, the page is not sent (and billed) again
   cut?: Record<string, number>;
+  // 1.13: the pages to read again (Manage transcripts), saved with them
+  redo?: Redo;
+  // 1.13.2: its readings deleted by the user: read again by Mistral, never
+  // taken from another note's (until the note is read again in full)
+  fresh?: true;
 };
 
 // v0.6: the search keeps the transcripts in memory and follows every write.
@@ -300,6 +306,10 @@ export const transcriptCacheDir = async (): Promise<string | null> => {
   const d = await pluginDir();
   return d === null ? null : `${d}/transcripts`;
 };
+
+// 1.13.2: the file of a note's readings (to delete them)
+export const transcriptCacheFile = (notePath: string): Promise<string | null> =>
+  cachePath(notePath);
 
 const cachePath = async (notePath: string): Promise<string | null> => {
   const d = await pluginDir();

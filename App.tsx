@@ -142,6 +142,8 @@ import {eta, mb as mbLong} from './src/native/afterExport';
 import {subscribeViewRequest, takeViewRequest} from './src/native/viewRequest';
 import {isRunning} from './src/native/exportJob';
 import {ymd, hm} from './src/core/export/naming';
+import {ManageAudio} from './src/ui/manage/ManageAudio';
+import {ManageNotes} from './src/ui/manage/ManageNotes';
 
 const INTERNAL = '/storage/emulated/0';
 
@@ -277,17 +279,32 @@ type Page =
   | 'audio-sources'
   | 'audio-prepare'
   | 'audio-transcript'
-  | 'audio-build';
+  | 'audio-build'
+  | 'manage-audio'
+  | 'manage-notes';
 
 // 1.8: the settings in six categories (a rail on the left, as the tablet's
 // own settings); each shows its pages one under the other.
-type Cat = 'notes' | 'recordings' | 'layout' | 'backups' | 'pc' | 'accounts';
+type Cat =
+  | 'notes'
+  | 'recordings'
+  | 'manage'
+  | 'layout'
+  | 'backups'
+  | 'pc'
+  | 'accounts';
 const CATS: Array<{k: Cat; label: string; pages: Page[]}> = [
   {k: 'notes', label: 'Notes', pages: ['sources', 'images', 'transcript']},
   {
     k: 'recordings',
     label: 'Recordings',
     pages: ['audio-sources', 'audio-prepare', 'audio-transcript'],
+  },
+  // 1.13: the transcripts and the audio kept, and what to do with them
+  {
+    k: 'manage',
+    label: 'Manage transcripts',
+    pages: ['manage-notes', 'manage-audio'],
   },
   {k: 'layout', label: 'Page layout (.md)', pages: ['build', 'audio-build']},
   {k: 'backups', label: 'Export & backups', pages: ['export', 'backup']},
@@ -341,6 +358,7 @@ function SettingsScreen(props: {
   const mark: Record<Cat, string> = {
     notes: '✓',
     recordings: s.audioUsb || s.audioFolders.length > 0 ? '✓' : '',
+    manage: '',
     layout: '✓', // nothing to set: the defaults work as they are
     backups:
       s.autoKDrive && kdOk === false
@@ -370,6 +388,8 @@ function SettingsScreen(props: {
     'audio-prepare': 'Prepare the recordings',
     'audio-transcript': 'Transcript of the recordings',
     'audio-build': 'Build the .md of the recordings',
+    'manage-audio': 'Recordings',
+    'manage-notes': 'Notes',
   };
   const pageBody = (page: Page): React.ReactNode => {
     switch (page) {
@@ -712,6 +732,10 @@ function SettingsScreen(props: {
             <BuildRules kind="audio" s={s} set={set} />
           </>
         );
+      case 'manage-audio':
+        return <ManageAudio s={s} />;
+      case 'manage-notes':
+        return <ManageNotes s={s} />;
       case 'shared':
         return (
           <>

@@ -105,6 +105,15 @@ const lateWrites = new Map<string, NoteCache>();
 let locals: Map<string, LocalText> | null = null;
 const lateLocals = new Map<string, LocalText>();
 
+// 1.13.2: a note's readings deleted (Manage transcripts): out of the
+// loaded copy too.
+export const forgetSearchNote = (path: string): void => {
+  docs?.delete(path);
+  locals?.delete(path);
+  lateWrites.delete(path);
+  lateLocals.delete(path);
+};
+
 // Every write of the cache (an export) updates the loaded copy.
 onTranscriptCacheWritten(c => {
   if (docs !== null) {

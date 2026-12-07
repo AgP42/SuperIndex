@@ -8,6 +8,8 @@ import {noteSignatures, readExportLog} from './exportLog';
 import {noteStatus, type NoteStatus} from '../core/export/batch';
 import {isNoteName} from '../core/util/docPath';
 import {log} from '../core/util/log';
+import {readSettings} from './settings';
+import {readRedoFlags} from './redoFlags';
 
 const TAG = '[SuperIndex.batch]';
 const MAX_DEPTH = 8;
@@ -82,10 +84,15 @@ export const scanNotes = async (
       stamps.set(f.path, {z: f.size, m: f.mtime, sig});
     }
   }
+  // 1.13: a note to read again by Mistral (Manage transcripts) is modified
+  const forced = (await readSettings().catch(() => null))?.mistralMd
+    ? await readRedoFlags().catch(() => new Set<string>())
+    : new Set<string>();
   const out: ScannedNote[] = [];
   for (const f of found) {
     const rec = logged[f.path];
-    const status = noteStatus(rec, sigs[f.path] ?? '', f.mtime);
+    const st = noteStatus(rec, sigs[f.path] ?? '', f.mtime);
+    const status = st === 'same' && forced.has(f.path) ? 'changed' : st;
     // 1.3.10: the page count (one call to the tablet per note) only for the
     // notes to export: asking it of every note made the Export tab slow
     const total =

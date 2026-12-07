@@ -1,4 +1,12 @@
-import {matchCandidates, mdPageText, parseStamp, clipWords} from './links';
+import {
+  matchCandidates,
+  mdPageText,
+  parseStamp,
+  clipWords,
+  pickedPage,
+  writtenCandidates,
+} from './links';
+import {pageIdTime} from './util/pageDate';
 
 describe('links (audio ↔ note)', () => {
   it('parses the iso and fr stamps', () => {
@@ -113,5 +121,44 @@ describe('a stamp written during the recording (1.12.2)', () => {
     ];
     const c = matchCandidates(start, notes, 15, 3 * 3600_000);
     expect(c.map(x => x.path)).toEqual(['/n/A.note']);
+  });
+});
+
+describe('a note chosen by hand (1.13.3)', () => {
+  const start = new Date(2026, 11, 7, 8, 31).getTime();
+  const notes = [
+    {
+      path: '/n/A.note',
+      ids: [
+        {p: 0, id: 'P20261201100000abc'},
+        {p: 4, id: 'P20261207083500abc'}, // during the recording
+      ],
+    },
+    {path: '/n/B.note', ids: [{p: 2, id: 'P20261207150000abc'}]},
+    {path: '/n/C.note', ids: [{p: 1, id: 'P20261206083100abc'}]}, // the day before
+  ];
+  it('offers the pages written that day, closest first', () => {
+    const c = writtenCandidates(start, 12 * 60000, notes, pageIdTime);
+    expect(c.map(x => [x.path, x.page])).toEqual([
+      ['/n/A.note', 4],
+      ['/n/B.note', 2],
+    ]);
+    expect(c[0].deltaMin).toBe(0);
+    expect(c[0].pageId).toBe('P20261207083500abc');
+    expect(writtenCandidates(null, 0, notes, pageIdTime)).toEqual([]);
+  });
+  it('a note picked by name: its page closest in time, else its last', () => {
+    expect(pickedPage(start, 0, notes[0], pageIdTime).page).toBe(4);
+    const noTime = {
+      path: '/n/D.note',
+      ids: [
+        {p: 0, id: 'x'},
+        {p: 3, id: 'y'},
+      ],
+    };
+    expect(pickedPage(start, 0, noTime, pageIdTime).page).toBe(3);
+    expect(
+      pickedPage(start, 0, {path: '/n/E.note', ids: []}, pageIdTime).page,
+    ).toBe(0);
   });
 });
